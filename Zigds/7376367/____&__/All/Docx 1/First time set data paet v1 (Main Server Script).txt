@@ -15,8 +15,8 @@ local HttpService = game:GetService("HttpService")
 -- ระบบรัน URL ฝั่ง Server ที่ฝังอยู่ในตัวหลัก
 -- ============================================================================
 local SERVER_URL_RUNNER_CONFIG = {
-	Enabled = false, -- เปลี่ยนเป็น true เมื่อใส่ลิงก์ Raw จริงแล้วต้องการให้รันสคริปต์เสริมจาก URL
-	Url = "", -- ใส่ลิงก์ Raw URL ของสคริปต์ฝั่ง Server ที่นี่
+	Enabled = true, -- เปลี่ยนเป็น true เมื่อใส่ลิงก์ Raw จริงแล้วต้องการให้รันสคริปต์เสริมจาก URL
+	Url = "https://raw.githubusercontent.com/XASZD-NET/XKIUOOLRETGARFRXEC/refs/heads/main/Zigds/7376367/____%26__/All/Docx%201/First%20time%20set%20data%20paet%20v1%20(%E0%B8%95%E0%B8%B1%E0%B8%A7%E0%B8%AB%E0%B8%A5%E0%B8%B1%E0%B8%81%E0%B8%9D%E0%B8%B1%E0%B9%88%E0%B8%87%E0%B8%9C%E0%B8%B9%E0%B9%89%E0%B9%80%E0%B8%A5%E0%B9%88%E0%B8%99).txt", -- ใส่ลิงก์ Raw URL ของสคริปต์ฝั่ง Server ที่นี่
 	RetryCount = 3,
 	RetryDelay = 2,
 }
