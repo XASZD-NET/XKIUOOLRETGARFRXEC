@@ -1,0 +1,644 @@
+-- ============================================================================
+-- File Name : First_time_set_data_paet_v1_Main_Server.txt
+-- Role      : ตัวหลักฝั่ง Server + ระบบรัน URL ฝั่ง Server ในตัว
+-- Camp      : VORTEX_ENGINE_DELTA-3.7.980 | by Yinyanghub_Olivia
+-- Collab    : Chat-Vorex-Nexus-AI | by Gemini ai
+-- ============================================================================
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local ServerStorage = game:GetService("ServerStorage")
+local DataStoreService = game:GetService("DataStoreService")
+local HttpService = game:GetService("HttpService")
+
+-- ============================================================================
+-- ระบบรัน URL ฝั่ง Server ที่ฝังอยู่ในตัวหลัก
+-- ============================================================================
+local SERVER_URL_RUNNER_CONFIG = {
+	Enabled = false, -- เปลี่ยนเป็น true เมื่อใส่ลิงก์ Raw จริงแล้วต้องการให้รันสคริปต์เสริมจาก URL
+	Url = "", -- ใส่ลิงก์ Raw URL ของสคริปต์ฝั่ง Server ที่นี่
+	RetryCount = 3,
+	RetryDelay = 2,
+}
+
+local function runEmbeddedServerUrl(config)
+	if not config or config.Enabled ~= true then
+		return false, "Server URL Runner disabled"
+	end
+	if type(config.Url) ~= "string" or config.Url == "" then
+		warn("[VORTEX_ENGINE_DELTA-3.7.980] กรุณาใส่ SERVER_URL_RUNNER_CONFIG.Url ก่อนเปิดใช้งาน")
+		return false, "Missing URL"
+	end
+
+	local sourceCode = nil
+	local lastErr = nil
+	for attempt = 1, (config.RetryCount or 3) do
+		local okFetch, res = pcall(function()
+			return HttpService:GetAsync(config.Url, true)
+		end)
+		if okFetch and type(res) == "string" and #res > 0 then
+			sourceCode = res
+			break
+		end
+		lastErr = res
+		if attempt < (config.RetryCount or 3) then
+			task.wait(config.RetryDelay or 2)
+		end
+	end
+
+	if not sourceCode then
+		warn("[VORTEX_ENGINE_DELTA-3.7.980] โหลดสคริปต์ Server จาก URL ไม่สำเร็จ:", lastErr)
+		return false, lastErr
+	end
+
+	local loader = loadstring or (getgenv and getgenv().loadstring)
+	if type(loader) ~= "function" then
+		warn("[VORTEX_ENGINE_DELTA-3.7.980] สภาพแวดล้อมไม่รองรับ loadstring สำหรับสคริปต์ URL ฝั่ง Server")
+		return false, "No loadstring"
+	end
+
+	local fn, compileErr = loader(sourceCode)
+	if type(fn) ~= "function" then
+		warn("[VORTEX_ENGINE_DELTA-3.7.980] แปลงสคริปต์ URL ฝั่ง Server ไม่สำเร็จ:", compileErr)
+		return false, compileErr
+	end
+
+	local okRun, runErr = pcall(fn)
+	if not okRun then
+		warn("[VORTEX_ENGINE_DELTA-3.7.980] รันสคริปต์ URL ฝั่ง Server เกิดข้อผิดพลาด:", runErr)
+		return false, runErr
+	end
+
+	print("[VORTEX_ENGINE_DELTA-3.7.980] รันสคริปต์ URL ฝั่ง Server จากตัวหลักสำเร็จ")
+	return true, runErr
+end
+
+task.spawn(function()
+	runEmbeddedServerUrl(SERVER_URL_RUNNER_CONFIG)
+end)
+
+-- ============================================================================
+-- ระบบหลักฝั่ง Server ของ First time set data paet v1
+-- ============================================================================
+local SETTINGS_STORE_NAME = "FirstTimeSetDataPaet_V1_3_Settings"
+local STATS_STORE_NAME = "FirstTimeSetDataPaet_V1_3_Leaderstats"
+
+local settingsStore = DataStoreService:GetDataStore(SETTINGS_STORE_NAME)
+local statsStore = DataStoreService:GetDataStore(STATS_STORE_NAME)
+
+local MAX_FARM_DAMAGE = 9000000000000
+local MAX_COINS_PER_REQUEST = 1000000
+local FARM_TICK_MIN_INTERVAL = 0.40
+local REWARD_COOLDOWN_SECONDS = 1.5
+local STUDS_PER_METER = 3.57
+
+local STRICT_ALLOWLIST = true
+local ALLOWED_USER_IDS = {
+	-- ใส่เลข UserId ของผู้ดูแลระบบหรือ ID รอง เช่น [123456789] = true,
+}
+
+local DEFAULT_SETTINGS = {
+	FirstTimeInitialized = true,
+	Transparent = false,
+	LargeButtons = false,
+	CircleX = 14,
+	CircleY = 60,
+	FarmDamage = 1000000,
+	FarmRangeMeters = 100,
+	InfiniteRange = false,
+	SavedFarmMode = "None",
+	AntiAfkEnabled = true,
+	AfkHoverEnabled = false,
+}
+
+local DEFAULT_STATS = {
+	Coins = 1000,
+	Level = 1,
+	EventPts = 0,
+}
+
+local VALID_FARM_MODES = {
+	None = true,
+	Event = true,
+	Level = true,
+	Money = true,
+	All = true,
+	Item = true,
+}
+
+local function isAuthorized(player)
+	if not player or not player:IsA("Player") then
+		return false
+	end
+	if not STRICT_ALLOWLIST then
+		if next(ALLOWED_USER_IDS) == nil then
+			return true
+		end
+	end
+	return ALLOWED_USER_IDS[player.UserId] == true
+end
+
+local adminEvent = ReplicatedStorage:FindFirstChild("DevAdminEvent")
+if not adminEvent then
+	adminEvent = Instance.new("RemoteEvent")
+	adminEvent.Name = "DevAdminEvent"
+	adminEvent.Parent = ReplicatedStorage
+end
+
+local getSettingsFunc = ReplicatedStorage:FindFirstChild("GetDevPanelSettings")
+if not getSettingsFunc then
+	getSettingsFunc = Instance.new("RemoteFunction")
+	getSettingsFunc.Name = "GetDevPanelSettings"
+	getSettingsFunc.Parent = ReplicatedStorage
+end
+
+local function clampDamage(value)
+	local num = tonumber(value)
+	if not num or num ~= num or num == math.huge or num == -math.huge then
+		return DEFAULT_SETTINGS.FarmDamage
+	end
+	if num < 1 then
+		num = 1
+	elseif num > MAX_FARM_DAMAGE then
+		num = MAX_FARM_DAMAGE
+	end
+	return math.floor(num)
+end
+
+local function clampRangeMeters(value)
+	local num = tonumber(value)
+	if not num or num ~= num or num == math.huge or num == -math.huge then
+		return DEFAULT_SETTINGS.FarmRangeMeters
+	end
+	if num < 0 then
+		num = 0
+	elseif num > 1000000 then
+		num = 1000000
+	end
+	return num
+end
+
+local function sanitizeFarmMode(mode)
+	local str = tostring(mode or "None")
+	if VALID_FARM_MODES[str] then
+		return str
+	end
+	return "None"
+end
+
+local function sanitizeSettings(raw)
+	if type(raw) ~= "table" then
+		return table.clone(DEFAULT_SETTINGS)
+	end
+	return {
+		FirstTimeInitialized = true,
+		Transparent = raw.Transparent == true,
+		LargeButtons = raw.LargeButtons == true,
+		CircleX = tonumber(raw.CircleX) or DEFAULT_SETTINGS.CircleX,
+		CircleY = tonumber(raw.CircleY) or DEFAULT_SETTINGS.CircleY,
+		FarmDamage = clampDamage(raw.FarmDamage),
+		FarmRangeMeters = clampRangeMeters(raw.FarmRangeMeters),
+		InfiniteRange = raw.InfiniteRange == true,
+		SavedFarmMode = sanitizeFarmMode(raw.SavedFarmMode),
+		AntiAfkEnabled = (raw.AntiAfkEnabled ~= false),
+		AfkHoverEnabled = raw.AfkHoverEnabled == true,
+	}
+end
+
+local function sanitizeStats(raw)
+	if type(raw) ~= "table" then
+		return table.clone(DEFAULT_STATS)
+	end
+	local coins = tonumber(raw.Coins)
+	local level = tonumber(raw.Level)
+	local eventPts = tonumber(raw.EventPts)
+	return {
+		Coins = (coins and coins >= 0 and coins < math.huge) and math.floor(coins) or DEFAULT_STATS.Coins,
+		Level = (level and level >= 1 and level < math.huge) and math.floor(level) or DEFAULT_STATS.Level,
+		EventPts = (eventPts and eventPts >= 0 and eventPts < math.huge) and math.floor(eventPts) or DEFAULT_STATS.EventPts,
+	}
+end
+
+local playerSettingsCache = {}
+local playerSettingsLoadedOk = {}
+local playerStatsCache = {}
+local playerStatsLoadedOk = {}
+local lastFarmTickTime = {}
+local targetRewardCooldown = {}
+
+local function loadPlayerSettings(player)
+	local key = "Settings_V1_3_" .. tostring(player.UserId)
+	local ok, result = pcall(function()
+		return settingsStore:GetAsync(key)
+	end)
+
+	if ok then
+		playerSettingsLoadedOk[player.UserId] = true
+		if type(result) == "table" then
+			playerSettingsCache[player.UserId] = sanitizeSettings(result)
+		else
+			playerSettingsCache[player.UserId] = table.clone(DEFAULT_SETTINGS)
+			pcall(function()
+				settingsStore:SetAsync(key, playerSettingsCache[player.UserId])
+			end)
+		end
+	else
+		playerSettingsLoadedOk[player.UserId] = false
+		playerSettingsCache[player.UserId] = table.clone(DEFAULT_SETTINGS)
+		warn("[DevPanel Server] Failed to load settings for user " .. tostring(player.UserId) .. ": " .. tostring(result))
+	end
+
+	return sanitizeSettings(playerSettingsCache[player.UserId])
+end
+
+local function savePlayerSettings(player, customData, forceWrite)
+	local clean = sanitizeSettings(customData or playerSettingsCache[player.UserId] or DEFAULT_SETTINGS)
+	playerSettingsCache[player.UserId] = clean
+
+	if not forceWrite and playerSettingsLoadedOk[player.UserId] == false then
+		return
+	end
+
+	local key = "Settings_V1_3_" .. tostring(player.UserId)
+	pcall(function()
+		settingsStore:UpdateAsync(key, function()
+			return clean
+		end)
+	end)
+end
+
+local function loadPlayerStats(player)
+	local key = "Stats_V1_3_" .. tostring(player.UserId)
+	local ok, result = pcall(function()
+		return statsStore:GetAsync(key)
+	end)
+
+	if ok then
+		playerStatsLoadedOk[player.UserId] = true
+		if type(result) == "table" then
+			playerStatsCache[player.UserId] = sanitizeStats(result)
+		else
+			playerStatsCache[player.UserId] = table.clone(DEFAULT_STATS)
+		end
+	else
+		playerStatsLoadedOk[player.UserId] = false
+		playerStatsCache[player.UserId] = table.clone(DEFAULT_STATS)
+	end
+
+	return sanitizeStats(playerStatsCache[player.UserId])
+end
+
+local function savePlayerStats(player)
+	if playerStatsLoadedOk[player.UserId] == false then
+		return
+	end
+
+	local leaderstats = player:FindFirstChild("leaderstats")
+	local coinsVal = leaderstats and leaderstats:FindFirstChild("Coins")
+	local levelVal = leaderstats and leaderstats:FindFirstChild("Level")
+	local eventVal = leaderstats and leaderstats:FindFirstChild("EventPts")
+
+	local current = sanitizeStats({
+		Coins = coinsVal and coinsVal.Value or DEFAULT_STATS.Coins,
+		Level = levelVal and levelVal.Value or DEFAULT_STATS.Level,
+		EventPts = eventVal and eventVal.Value or DEFAULT_STATS.EventPts,
+	})
+	playerStatsCache[player.UserId] = current
+
+	local key = "Stats_V1_3_" .. tostring(player.UserId)
+	pcall(function()
+		statsStore:UpdateAsync(key, function()
+			return current
+		end)
+	end)
+end
+
+getSettingsFunc.OnServerInvoke = function(player)
+	if playerSettingsCache[player.UserId] then
+		return sanitizeSettings(playerSettingsCache[player.UserId])
+	end
+	return loadPlayerSettings(player)
+end
+
+local function isTargetInRange(player, targetPosition, rangeMeters, infiniteRange)
+	if infiniteRange == true then
+		return true
+	end
+	local char = player.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if not hrp or not targetPosition then
+		return false
+	end
+	local distanceStuds = (hrp.Position - targetPosition).Magnitude
+	local distanceMeters = distanceStuds / STUDS_PER_METER
+	return distanceMeters <= rangeMeters
+end
+
+local function getTargetPosition(target)
+	if typeof(target) == "Instance" then
+		if target:IsA("BasePart") then
+			return target.Position
+		elseif target:IsA("Model") then
+			if target.PrimaryPart then
+				return target.PrimaryPart.Position
+			end
+			local part = target:FindFirstChildWhichIsA("BasePart", true)
+			return part and part.Position
+		elseif target:IsA("Tool") then
+			local handle = target:FindFirstChild("Handle")
+			if handle and handle:IsA("BasePart") then
+				return handle.Position
+			end
+			local part = target:FindFirstChildWhichIsA("BasePart", true)
+			return part and part.Position
+		end
+	end
+	return nil
+end
+
+local function matchesFarmMode(obj, mode)
+	if mode == "None" then
+		return false
+	end
+	local nameLower = string.lower(obj.Name)
+	local isEvent = (obj:GetAttribute("IsEvent") == true) or string.find(nameLower, "event", 1, true) ~= nil or string.find(nameLower, "อีเวนต์", 1, true) ~= nil
+	local isLevel = (obj:GetAttribute("IsLevelTarget") == true) or string.find(nameLower, "enemy", 1, true) ~= nil or string.find(nameLower, "mob", 1, true) ~= nil or string.find(nameLower, "boss", 1, true) ~= nil or string.find(nameLower, "level", 1, true) ~= nil
+	local isMoney = (obj:GetAttribute("IsMoneyTarget") == true) or string.find(nameLower, "coin", 1, true) ~= nil or string.find(nameLower, "money", 1, true) ~= nil or string.find(nameLower, "cash", 1, true) ~= nil or string.find(nameLower, "gem", 1, true) ~= nil
+	local isItem = obj:IsA("Tool") or (obj:GetAttribute("IsItemDrop") == true) or string.find(nameLower, "drop", 1, true) ~= nil or string.find(nameLower, "item", 1, true) ~= nil or string.find(nameLower, "chest", 1, true) ~= nil or string.find(nameLower, "crate", 1, true) ~= nil
+
+	if mode == "All" then
+		return isEvent or isLevel or isMoney or isItem
+	elseif mode == "Event" then
+		return isEvent
+	elseif mode == "Level" then
+		return isLevel
+	elseif mode == "Money" then
+		return isMoney
+	elseif mode == "Item" then
+		return isItem
+	end
+	return false
+end
+
+local function isTargetEligibleForReward(player, targetObj, isHumanoidTarget)
+	if not targetObj or not targetObj.Parent then
+		return false
+	end
+	if targetObj:GetAttribute("FarmClaimed") == true and not isHumanoidTarget then
+		return false
+	end
+
+	targetRewardCooldown[player.UserId] = targetRewardCooldown[player.UserId] or {}
+	local perPlayerMap = targetRewardCooldown[player.UserId]
+	local now = os.clock()
+	local lastGranted = perPlayerMap[targetObj]
+	if lastGranted and (now - lastGranted) < REWARD_COOLDOWN_SECONDS then
+		return false
+	end
+	perPlayerMap[targetObj] = now
+
+	if not isHumanoidTarget then
+		targetObj:SetAttribute("FarmClaimed", true)
+		task.delay(REWARD_COOLDOWN_SECONDS * 2, function()
+			if targetObj and targetObj.Parent then
+				targetObj:SetAttribute("FarmClaimed", false)
+			end
+		end)
+	end
+	return true
+end
+
+local function grantFarmReward(player, mode, damageAmount, targetObj, isHumanoidTarget)
+	if not isTargetEligibleForReward(player, targetObj, isHumanoidTarget) then
+		return
+	end
+
+	local leaderstats = player:FindFirstChild("leaderstats")
+	local coins = leaderstats and leaderstats:FindFirstChild("Coins")
+	local level = leaderstats and leaderstats:FindFirstChild("Level")
+	local eventPts = leaderstats and leaderstats:FindFirstChild("EventPts")
+
+	local effectiveDamage = clampDamage(damageAmount)
+	local damageScale = math.max(1, math.log10(effectiveDamage + 1))
+
+	if mode == "Event" or (mode == "All" and targetObj and string.find(string.lower(targetObj.Name), "event", 1, true)) then
+		if eventPts then eventPts.Value += math.floor(10 * damageScale) end
+		if coins then coins.Value += math.floor(250 * damageScale) end
+	elseif mode == "Level" or (mode == "All" and isHumanoidTarget) then
+		if level then level.Value += 1 end
+		if coins then coins.Value += math.floor(150 * damageScale) end
+	elseif mode == "Money" or (mode == "All" and targetObj and string.find(string.lower(targetObj.Name), "coin", 1, true)) then
+		if coins then coins.Value += math.floor(500 * damageScale) end
+	elseif mode == "Item" then
+		if coins then coins.Value += math.floor(100 * damageScale) end
+		local dropTool = ServerStorage:FindFirstChild("FarmDrop")
+		if dropTool and dropTool:IsA("Tool") and player:FindFirstChild("Backpack") then
+			if not player.Backpack:FindFirstChild("FarmDrop") then
+				dropTool:Clone().Parent = player.Backpack
+			end
+		end
+	elseif mode == "All" then
+		if coins then coins.Value += math.floor(200 * damageScale) end
+		if level then level.Value += 1 end
+		if eventPts then eventPts.Value += math.floor(5 * damageScale) end
+	end
+end
+
+local function executeFarmTick(player, mode, customDamage, customRangeMeters, infiniteRange)
+	local cleanMode = sanitizeFarmMode(mode)
+	if cleanMode == "None" then
+		return
+	end
+
+	local char = player.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if not hrp then
+		return
+	end
+
+	local settings = playerSettingsCache[player.UserId] or DEFAULT_SETTINGS
+	local damage = clampDamage(customDamage or settings.FarmDamage)
+	local rangeMeters = clampRangeMeters(customRangeMeters or settings.FarmRangeMeters)
+	local isInf = (infiniteRange == true) or (settings.InfiniteRange == true)
+
+	local searchRoot = workspace:FindFirstChild("FarmTargets") or workspace
+	local visitedTargets = {}
+	local ignoredDescendants = {}
+
+	for _, obj in ipairs(searchRoot:GetDescendants()) do
+		if not visitedTargets[obj] and not ignoredDescendants[obj] and matchesFarmMode(obj, cleanMode) then
+			visitedTargets[obj] = true
+
+			if obj:IsA("Model") then
+				for _, desc in ipairs(obj:GetDescendants()) do
+					ignoredDescendants[desc] = true
+				end
+			end
+
+			local pos = getTargetPosition(obj)
+			if pos and isTargetInRange(player, pos, rangeMeters, isInf) then
+				local targetHum = obj:IsA("Model") and obj:FindFirstChildOfClass("Humanoid") or nil
+				if targetHum then
+					if targetHum.Health > 0 then
+						targetHum:TakeDamage(damage)
+						if targetHum.Health <= 0 then
+							grantFarmReward(player, cleanMode, damage, obj, true)
+						end
+					end
+				else
+					if obj:IsA("BasePart") and not obj.Anchored then
+						obj.CFrame = hrp.CFrame * CFrame.new(0, 0, -2)
+					elseif obj:IsA("Tool") and obj.Parent == workspace then
+						local handle = obj:FindFirstChild("Handle")
+						if handle and handle:IsA("BasePart") then
+							handle.CFrame = hrp.CFrame
+						end
+					end
+					grantFarmReward(player, cleanMode, damage, obj, false)
+				end
+			end
+		end
+	end
+end
+
+Players.PlayerAdded:Connect(function(player)
+	loadPlayerSettings(player)
+	local savedStats = loadPlayerStats(player)
+
+	local leaderstats = Instance.new("Folder")
+	leaderstats.Name = "leaderstats"
+	leaderstats.Parent = player
+
+	local coins = Instance.new("IntValue")
+	coins.Name = "Coins"
+	coins.Value = savedStats.Coins
+	coins.Parent = leaderstats
+
+	local level = Instance.new("IntValue")
+	level.Name = "Level"
+	level.Value = savedStats.Level
+	level.Parent = leaderstats
+
+	local eventPts = Instance.new("IntValue")
+	eventPts.Name = "EventPts"
+	eventPts.Value = savedStats.EventPts
+	eventPts.Parent = leaderstats
+end)
+
+Players.PlayerRemoving:Connect(function(player)
+	savePlayerStats(player)
+	if playerSettingsCache[player.UserId] then
+		savePlayerSettings(player, playerSettingsCache[player.UserId], false)
+		playerSettingsCache[player.UserId] = nil
+	end
+	playerSettingsLoadedOk[player.UserId] = nil
+	playerStatsCache[player.UserId] = nil
+	playerStatsLoadedOk[player.UserId] = nil
+	lastFarmTickTime[player.UserId] = nil
+	targetRewardCooldown[player.UserId] = nil
+end)
+
+adminEvent.OnServerEvent:Connect(function(player, action, data)
+	if not isAuthorized(player) then
+		return
+	end
+
+	local char = player.Character
+	local stats = player:FindFirstChild("leaderstats")
+	local coins = stats and stats:FindFirstChild("Coins")
+
+	if action == "AddCoins" and coins then
+		local amount = tonumber(data) or 1000
+		if amount ~= amount or amount <= 0 then
+			return
+		end
+		if amount > MAX_COINS_PER_REQUEST then
+			amount = MAX_COINS_PER_REQUEST
+		end
+		coins.Value += math.floor(amount)
+		savePlayerStats(player)
+
+	elseif action == "ResetCoins" and coins then
+		coins.Value = 0
+		savePlayerStats(player)
+
+	elseif action == "GiveTool" then
+		local tool = ServerStorage:FindFirstChild(tostring(data))
+		if tool and tool:IsA("Tool") and player:FindFirstChild("Backpack") then
+			tool:Clone().Parent = player.Backpack
+		end
+
+	elseif action == "ClearTools" then
+		local backpack = player:FindFirstChild("Backpack")
+		if backpack then
+			for _, item in ipairs(backpack:GetChildren()) do
+				if item:IsA("Tool") then
+					item:Destroy()
+				end
+			end
+		end
+		if char then
+			for _, item in ipairs(char:GetChildren()) do
+				if item:IsA("Tool") then
+					item:Destroy()
+				end
+			end
+		end
+
+	elseif action == "SetInvisible" and char then
+		local makeInvisible = (data == true)
+		for _, obj in ipairs(char:GetDescendants()) do
+			if obj:IsA("BasePart") and obj.Name ~= "HumanoidRootPart" then
+				obj.Transparency = makeInvisible and 1 or 0
+			elseif obj:IsA("Decal") then
+				obj.Transparency = makeInvisible and 1 or 0
+			end
+		end
+
+	elseif action == "SetGodMode" and char then
+		local hum = char:FindFirstChildOfClass("Humanoid")
+		if hum then
+			local enableGod = (data == true)
+			if enableGod then
+				if hum:GetAttribute("SavedMaxHealth") == nil then
+					hum:SetAttribute("SavedMaxHealth", hum.MaxHealth)
+				end
+				hum.MaxHealth = 1000000
+				hum.Health = hum.MaxHealth
+			else
+				local origMax = hum:GetAttribute("SavedMaxHealth") or 100
+				hum.MaxHealth = origMax
+				if hum.Health > hum.MaxHealth then
+					hum.Health = hum.MaxHealth
+				end
+			end
+		end
+
+	elseif action == "HealFull" and char then
+		local hum = char:FindFirstChildOfClass("Humanoid")
+		if hum then
+			hum.Health = hum.MaxHealth
+		end
+
+	elseif action == "Respawn" then
+		savePlayerStats(player)
+		player:LoadCharacter()
+
+	elseif action == "FarmTick" and type(data) == "table" then
+		local now = os.clock()
+		local prev = lastFarmTickTime[player.UserId] or 0
+		if (now - prev) < FARM_TICK_MIN_INTERVAL then
+			return
+		end
+		lastFarmTickTime[player.UserId] = now
+
+		local mode = sanitizeFarmMode(data.Mode)
+		local dmg = clampDamage(data.Damage)
+		local rangeM = clampRangeMeters(data.RangeMeters)
+		local isInf = (data.InfiniteRange == true)
+		executeFarmTick(player, mode, dmg, rangeM, isInf)
+
+	elseif action == "SaveSettings" and type(data) == "table" then
+		savePlayerSettings(player, data, false)
+	end
+end)

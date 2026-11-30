@@ -1,0 +1,1050 @@
+-- ============================================================================
+-- File Name : First_time_set_data_paet_v1_Main_Client.txt
+-- Role      : ตัวหลักฝั่งผู้เล่น (VORTEX_ENGINE_DELTA-3.7.980)
+-- Camp      : VORTEX_ENGINE_DELTA-3.7.980 | by Yinyanghub_Olivia
+-- Collab    : Chat-Vorex-Nexus-AI | by Gemini ai
+-- ============================================================================
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local Lighting = game:GetService("Lighting")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local VirtualUser = game:GetService("VirtualUser")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+local adminEvent = ReplicatedStorage:WaitForChild("DevAdminEvent")
+local getSettingsFunc = ReplicatedStorage:WaitForChild("GetDevPanelSettings")
+
+-- ขีดจำกัดสูงสุดของดาเมจ: 9 T (9,000,000,000,000)
+local MAX_FARM_DAMAGE = 9000000000000
+local DEFAULT_FARM_RANGE_METERS = 100
+
+local TOOL_NAME = "TestSword"
+local FLY_SPEED = 60
+local DEFAULT_BRIGHTNESS = Lighting.Brightness
+local DEFAULT_EXPOSURE = Lighting.ExposureCompensation
+local spawnCFrame = nil
+local savedCFrame = nil
+
+-- สถานะระบบทั่วไป
+local isFast = false
+local isHighJump = false
+local isFlying = false
+local isNoclip = false
+local isGod = false
+local isNight = false
+local isBright = false
+local isInvisible = false
+local panelOpen = true
+local bodyVelocity = nil
+local godConn = nil
+local originalCollideState = {}
+
+-- สถานะการฟาร์ม (7 ฟังก์ชัน)
+local activeFarmMode = nil
+local farmDamage = 1000000
+local farmRangeMeters = DEFAULT_FARM_RANGE_METERS
+local isInfiniteRange = false
+
+-- สถานะระบบ AFK
+local antiAfkEnabled = true
+local afkHoverEnabled = false
+local afkAlignPos = nil
+local afkAttachment = nil
+
+-- สถานะการตั้งค่า UI
+local uiSettings = {
+	Transparent = false,
+	LargeButtons = false,
+	CircleX = 14,
+	CircleY = 60,
+	FarmDamage = farmDamage,
+	FarmRangeMeters = farmRangeMeters,
+	InfiniteRange = false,
+	SavedFarmMode = "None",
+	AntiAfkEnabled = true,
+	AfkHoverEnabled = false,
+}
+
+local function formatNumberShort(num)
+	if num == math.huge or num >= 1e300 then
+		return "∞"
+	end
+	if num >= 1e12 then
+		return string.format("%.2fT", num / 1e12):gsub("%.?0+T$", "T")
+	elseif num >= 1e9 then
+		return string.format("%.2fB", num / 1e9):gsub("%.?0+B$", "B")
+	elseif num >= 1e6 then
+		return string.format("%.2fM", num / 1e6):gsub("%.?0+M$", "M")
+	elseif num >= 1e3 then
+		return string.format("%.1fK", num / 1e3):gsub("%.?0+K$", "K")
+	end
+	return tostring(math.floor(num))
+end
+
+local function sanitizeDamageClient(val)
+	local n = tonumber(val)
+	if not n or n ~= n or n == math.huge or n == -math.huge then
+		return 1000000
+	end
+	if n < 1 then
+		n = 1
+	elseif n > MAX_FARM_DAMAGE then
+		n = MAX_FARM_DAMAGE
+	end
+	return math.floor(n)
+end
+
+local function sanitizeRangeClient(val)
+	local n = tonumber(val)
+	if not n or n ~= n or n == math.huge or n == -math.huge then
+		return DEFAULT_FARM_RANGE_METERS
+	end
+	if n < 0 then
+		n = 0
+	elseif n > 1000000 then
+		n = 1000000
+	end
+	return n
+end
+
+local function autoLoadSettings()
+	local ok, loaded = pcall(function()
+		return getSettingsFunc:InvokeServer()
+	end)
+	if ok and type(loaded) == "table" then
+		uiSettings.Transparent = loaded.Transparent == true
+		uiSettings.LargeButtons = loaded.LargeButtons == true
+		uiSettings.CircleX = tonumber(loaded.CircleX) or 14
+		uiSettings.CircleY = tonumber(loaded.CircleY) or 60
+		isInfiniteRange = (loaded.InfiniteRange == true)
+		farmRangeMeters = sanitizeRangeClient(loaded.FarmRangeMeters or DEFAULT_FARM_RANGE_METERS)
+		farmDamage = sanitizeDamageClient(loaded.FarmDamage or 1000000)
+		antiAfkEnabled = (loaded.AntiAfkEnabled ~= false)
+		afkHoverEnabled = (loaded.AfkHoverEnabled == true)
+		local savedMode = tostring(loaded.SavedFarmMode or "None")
+		if savedMode == "Event" or savedMode == "Level" or savedMode == "Money" or savedMode == "All" or savedMode == "Item" then
+			activeFarmMode = savedMode
+		else
+			activeFarmMode = nil
+		end
+	end
+end
+
+autoLoadSettings()
+
+player.Idled:Connect(function()
+	if antiAfkEnabled then
+		pcall(function()
+			VirtualUser:CaptureController()
+			VirtualUser:ClickButton2(Vector2.new())
+		end)
+	end
+end)
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "FirstTimeSetDataPaetV1_MainUI"
+screenGui.ResetOnSpawn = false
+screenGui.IgnoreGuiInset = true
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+screenGui.Parent = playerGui
+
+local watermarkCircle = Instance.new("TextButton")
+watermarkCircle.Name = "WatermarkCircle"
+watermarkCircle.Size = UDim2.new(0, 58, 0, 58)
+watermarkCircle.Position = UDim2.new(0, uiSettings.CircleX, 0, uiSettings.CircleY)
+watermarkCircle.BackgroundColor3 = Color3.fromRGB(26, 32, 54)
+watermarkCircle.BackgroundTransparency = 0.12
+watermarkCircle.TextColor3 = Color3.fromRGB(255, 235, 150)
+watermarkCircle.Text = "Δ\nVX"
+watermarkCircle.Font = Enum.Font.GothamBlack
+watermarkCircle.TextSize = 13
+watermarkCircle.AutoButtonColor = false
+watermarkCircle.ZIndex = 10
+watermarkCircle.Parent = screenGui
+
+local circleCorner = Instance.new("UICorner")
+circleCorner.CornerRadius = UDim.new(1, 0)
+circleCorner.Parent = watermarkCircle
+
+local circleStroke = Instance.new("UIStroke")
+circleStroke.Color = Color3.fromRGB(130, 180, 255)
+circleStroke.Thickness = 2
+circleStroke.Transparency = 0.2
+circleStroke.Parent = watermarkCircle
+
+local watermarkTag = Instance.new("TextLabel")
+watermarkTag.Size = UDim2.new(0, 175, 0, 14)
+watermarkTag.Position = UDim2.new(0, 0, 1, 3)
+watermarkTag.BackgroundTransparency = 1
+watermarkTag.TextXAlignment = Enum.TextXAlignment.Left
+watermarkTag.TextColor3 = Color3.fromRGB(255, 255, 255)
+watermarkTag.TextTransparency = 0.35
+watermarkTag.Text = "VORTEX_ENGINE_DELTA-3.7.980"
+watermarkTag.Font = Enum.Font.GothamBold
+watermarkTag.TextSize = 9
+watermarkTag.Parent = watermarkCircle
+
+local leftPanel = Instance.new("ScrollingFrame")
+leftPanel.Size = UDim2.new(0, 198, 0, 365)
+leftPanel.Position = UDim2.new(0, uiSettings.CircleX, 0, uiSettings.CircleY + 74)
+leftPanel.BackgroundColor3 = Color3.fromRGB(18, 21, 30)
+leftPanel.BackgroundTransparency = uiSettings.Transparent and 0.45 or 0.15
+leftPanel.ScrollBarThickness = 4
+leftPanel.CanvasSize = UDim2.new(0, 0, 0, 0)
+leftPanel.AutomaticCanvasSize = Enum.AutomaticSize.Y
+leftPanel.Visible = panelOpen
+leftPanel.Parent = screenGui
+
+local leftCorner = Instance.new("UICorner")
+leftCorner.CornerRadius = UDim.new(0, 8)
+leftCorner.Parent = leftPanel
+
+local leftLayout = Instance.new("UIListLayout")
+leftLayout.Padding = UDim.new(0, 5)
+leftLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+leftLayout.SortOrder = Enum.SortOrder.LayoutOrder
+leftLayout.Parent = leftPanel
+
+local leftPad = Instance.new("UIPadding")
+leftPad.PaddingTop = UDim.new(0, 8)
+leftPad.PaddingBottom = UDim.new(0, 10)
+leftPad.Parent = leftPanel
+
+local brandBanner = Instance.new("TextLabel")
+brandBanner.LayoutOrder = 1
+brandBanner.Size = UDim2.new(0, 182, 0, 44)
+brandBanner.BackgroundColor3 = Color3.fromRGB(28, 35, 56)
+brandBanner.BackgroundTransparency = 0.15
+brandBanner.TextColor3 = Color3.fromRGB(190, 225, 255)
+brandBanner.Text = "VORTEX_ENGINE_DELTA-3.7.980\nby Yinyanghub_Olivia | Chat-Vorex-Nexus-AI (Gemini ai)"
+brandBanner.Font = Enum.Font.GothamBold
+brandBanner.TextSize = 9
+brandBanner.TextWrapped = true
+brandBanner.Parent = leftPanel
+
+local bannerCorner = Instance.new("UICorner")
+bannerCorner.CornerRadius = UDim.new(0, 6)
+bannerCorner.Parent = brandBanner
+
+local function bounceTogglePanel()
+	panelOpen = not panelOpen
+
+	watermarkCircle.Size = UDim2.new(0, 48, 0, 48)
+	TweenService:Create(
+		watermarkCircle,
+		TweenInfo.new(0.22, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
+		{ Size = UDim2.new(0, 58, 0, 58) }
+	):Play()
+
+	if panelOpen then
+		leftPanel.Position = UDim2.new(
+			0,
+			watermarkCircle.AbsolutePosition.X,
+			0,
+			watermarkCircle.AbsolutePosition.Y + watermarkCircle.AbsoluteSize.Y + 14
+		)
+		leftPanel.Size = UDim2.new(0, 198, 0, 230)
+		leftPanel.Visible = true
+		TweenService:Create(
+			leftPanel,
+			TweenInfo.new(0.26, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
+			{ Size = UDim2.new(0, 198, 0, 365) }
+		):Play()
+	else
+		local closeTween = TweenService:Create(
+			leftPanel,
+			TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
+			{ Size = UDim2.new(0, 198, 0, 40) }
+		)
+		closeTween:Play()
+		closeTween.Completed:Connect(function()
+			if not panelOpen then
+				leftPanel.Visible = false
+				leftPanel.Size = UDim2.new(0, 198, 0, 365)
+			end
+		end)
+	end
+end
+
+local dragging = false
+local dragMoved = false
+local dragStartPos = Vector2.zero
+local startGuiPos = UDim2.zero
+
+watermarkCircle.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		dragging = true
+		dragMoved = false
+		dragStartPos = input.Position
+		startGuiPos = watermarkCircle.Position
+	end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+	if not dragging then return end
+	if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+		local delta = input.Position - dragStartPos
+		if delta.Magnitude > 6 then
+			dragMoved = true
+		end
+		if dragMoved then
+			local newX = startGuiPos.X.Offset + delta.X
+			local newY = startGuiPos.Y.Offset + delta.Y
+			uiSettings.CircleX = newX
+			uiSettings.CircleY = newY
+			watermarkCircle.Position = UDim2.new(0, newX, 0, newY)
+			if panelOpen then
+				leftPanel.Position = UDim2.new(
+					0,
+					watermarkCircle.AbsolutePosition.X,
+					0,
+					watermarkCircle.AbsolutePosition.Y + watermarkCircle.AbsoluteSize.Y + 14
+				)
+			end
+		end
+	end
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		if dragging and not dragMoved then
+			bounceTogglePanel()
+		end
+		dragging = false
+	end
+end)
+
+local allActionButtons = {}
+local allInputBoxes = {}
+
+local function createCategory(parentFrame, titleText, customOrder)
+	local headerBtn = Instance.new("TextButton")
+	headerBtn.LayoutOrder = customOrder
+	headerBtn.Size = UDim2.new(0, 182, 0, 28)
+	headerBtn.BackgroundColor3 = Color3.fromRGB(36, 44, 62)
+	headerBtn.TextColor3 = Color3.fromRGB(255, 235, 150)
+	headerBtn.Text = titleText .. " ▼"
+	headerBtn.Font = Enum.Font.GothamBold
+	headerBtn.TextSize = 12
+	headerBtn.TextScaled = true
+	headerBtn.Parent = parentFrame
+
+	local hCorner = Instance.new("UICorner")
+	hCorner.CornerRadius = UDim.new(0, 6)
+	hCorner.Parent = headerBtn
+
+	local hConstraint = Instance.new("UITextSizeConstraint")
+	hConstraint.MinTextSize = 9
+	hConstraint.MaxTextSize = 13
+	hConstraint.Parent = headerBtn
+
+	local bodyFrame = Instance.new("Frame")
+	bodyFrame.LayoutOrder = customOrder + 1
+	bodyFrame.Size = UDim2.new(0, 182, 0, 0)
+	bodyFrame.AutomaticSize = Enum.AutomaticSize.Y
+	bodyFrame.BackgroundTransparency = 1
+	bodyFrame.Parent = parentFrame
+
+	local bodyLayout = Instance.new("UIListLayout")
+	bodyLayout.Padding = UDim.new(0, 4)
+	bodyLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+	bodyLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	bodyLayout.Parent = bodyFrame
+
+	local isExpanded = true
+	headerBtn.Activated:Connect(function()
+		isExpanded = not isExpanded
+		bodyFrame.Visible = isExpanded
+		headerBtn.Text = titleText .. (isExpanded and " ▼" or " ▶")
+	end)
+
+	return bodyFrame
+end
+
+local btnOrder = 0
+local function createButton(parentCategory, text)
+	btnOrder += 1
+	local btn = Instance.new("TextButton")
+	btn.LayoutOrder = btnOrder
+	btn.Size = UDim2.new(0, 182, 0, uiSettings.LargeButtons and 40 or 32)
+	btn.BackgroundColor3 = Color3.fromRGB(52, 54, 68)
+	btn.BackgroundTransparency = uiSettings.Transparent and 0.35 or 0
+	btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	btn.Text = text
+	btn.Font = Enum.Font.GothamBold
+	btn.TextSize = 12
+	btn.TextScaled = true
+	btn.Parent = parentCategory
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 6)
+	corner.Parent = btn
+
+	local constraint = Instance.new("UITextSizeConstraint")
+	constraint.MinTextSize = 9
+	constraint.MaxTextSize = uiSettings.LargeButtons and 15 or 13
+	constraint.Parent = btn
+
+	table.insert(allActionButtons, { button = btn, constraint = constraint })
+	return btn
+end
+
+local function createNumberInput(parentCategory, placeholderText, initialValueText)
+	btnOrder += 1
+	local box = Instance.new("TextBox")
+	box.LayoutOrder = btnOrder
+	box.Size = UDim2.new(0, 182, 0, uiSettings.LargeButtons and 38 or 30)
+	box.BackgroundColor3 = Color3.fromRGB(34, 38, 52)
+	box.BackgroundTransparency = uiSettings.Transparent and 0.35 or 0
+	box.TextColor3 = Color3.fromRGB(160, 235, 255)
+	box.PlaceholderColor3 = Color3.fromRGB(145, 155, 180)
+	box.PlaceholderText = placeholderText
+	box.Text = initialValueText
+	box.ClearTextOnFocus = false
+	box.Font = Enum.Font.GothamBold
+	box.TextSize = 12
+	box.TextScaled = true
+	box.Parent = parentCategory
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 6)
+	corner.Parent = box
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = Color3.fromRGB(80, 110, 160)
+	stroke.Thickness = 1
+	stroke.Parent = box
+
+	local constraint = Instance.new("UITextSizeConstraint")
+	constraint.MinTextSize = 9
+	constraint.MaxTextSize = uiSettings.LargeButtons and 14 or 12
+	constraint.Parent = box
+
+	table.insert(allInputBoxes, { box = box, constraint = constraint })
+	return box
+end
+
+local catMove = createCategory(leftPanel, "1. การเคลื่อนที่", 10)
+local speedBtn = createButton(catMove, "วิ่งไว x2 : ปิด")
+local flyBtn = createButton(catMove, "บิน (Fly) : ปิด")
+local noclipBtn = createButton(catMove, "ทะลุกำแพง : ปิด")
+local jumpBtn = createButton(catMove, "กระโดดสูง : ปิด")
+
+local catItems = createCategory(leftPanel, "2. ไอเทมและของ", 20)
+local toolBtn = createButton(catItems, "เสกของ (" .. TOOL_NAME .. ")")
+local clearToolBtn = createButton(catItems, "ลบของในกระเป๋า")
+
+local catEcon = createCategory(leftPanel, "3. การเงินและค่าสถานะ", 30)
+local coinBtn = createButton(catEcon, "เพิ่มเงิน +1,000")
+local resetCoinBtn = createButton(catEcon, "รีเซ็ตเงินเป็น 0")
+
+local catWorld = createCategory(leftPanel, "4. ตัวละครและฉาก", 40)
+local timeBtn = createButton(catWorld, "เวลา : กลางวัน")
+local brightBtn = createButton(catWorld, "ความสว่าง : ปกติ")
+
+local catSurv = createCategory(leftPanel, "5. ความอึดและการเกิด", 50)
+local godBtn = createButton(catSurv, "อมตะ : ปิด")
+local healBtn = createButton(catSurv, "เติมเลือดเต็ม")
+local respawnBtn = createButton(catSurv, "เกิดใหม่ทันที")
+
+local catTp = createCategory(leftPanel, "6. การวาร์ปและตำแหน่ง", 60)
+local tpPlayerBtn = createButton(catTp, "วาร์ปหาผู้เล่นอื่น")
+local spawnBtn = createButton(catTp, "วาร์ปกลับจุดเกิด")
+local savePosBtn = createButton(catTp, "บันทึกจุดส่วนตัว")
+local tpSavedBtn = createButton(catTp, "วาร์ปกลับจุดที่บันทึก")
+
+local catView = createCategory(leftPanel, "7. มุมมองและการซ่อนตัว", 70)
+local invisBtn = createButton(catView, "ล่องหน : ปิด")
+local hideUiBtn = createButton(catView, "ซ่อนหน้าต่าง UI")
+
+local catAfk = createCategory(leftPanel, "8. ระบบ AFK", 80)
+local antiAfkBtn = createButton(catAfk, antiAfkEnabled and "กันหลุด AFK : เปิด" or "กันหลุด AFK : ปิด")
+local afkHoverBtn = createButton(catAfk, afkHoverEnabled and "ค้างจุด AFK : เปิด" or "ค้างจุด AFK : ปิด")
+
+local catFarm = createCategory(leftPanel, "9. หมวดหมู่ฟาร์ม (7 ฟังก์ชัน)", 90)
+local farmEventBtn = createButton(catFarm, "1. ฟาร์ม Event : ปิด")
+local farmLevelBtn = createButton(catFarm, "2. Farm Level : ปิด")
+local farmMoneyBtn = createButton(catFarm, "3. Farm Money : ปิด")
+local farmAllBtn = createButton(catFarm, "4. ฟาร์มทั้งหมด : ปิด")
+local farmItemBtn = createButton(catFarm, "5. Farm ของ : ปิด")
+local damageInputBox = createNumberInput(catFarm, "พิมพ์ดาเมจ (สูงสุด 9T)", tostring(farmDamage))
+local applyDamageBtn = createButton(catFarm, "6. ตั้งดาเมจ: " .. formatNumberShort(farmDamage) .. " / 9T")
+local rangeInputBox = createNumberInput(catFarm, "ระยะเมตร (พิมพ์ inf หรือเลข)", isInfiniteRange and "inf" or tostring(farmRangeMeters))
+local applyRangeBtn = createButton(catFarm, "7. ระยะฟาร์ม: " .. (isInfiniteRange and "∞" or formatNumberShort(farmRangeMeters)) .. " ม.")
+local infRangeBtn = createButton(catFarm, isInfiniteRange and "ระยะไม่จำกัด (∞) : เปิด" or "ระยะไม่จำกัด (∞) : ปิด")
+
+local catSettings = createCategory(leftPanel, "10. การตั้งค่า", 990)
+local transBtn = createButton(catSettings, uiSettings.Transparent and "ความใส UI : ใส" or "ความใส UI : ปกติ")
+local sizeBtn = createButton(catSettings, uiSettings.LargeButtons and "ขนาดปุ่ม : ใหญ่" or "ขนาดปุ่ม : ปกติ")
+local resetPosBtn = createButton(catSettings, "รีเซ็ตตำแหน่งวงกลม")
+local saveCfgBtn = createButton(catSettings, "บันทึกการตั้งค่า")
+local resetCfgBtn = createButton(catSettings, "คืนค่าตั้งค่าเริ่มต้น")
+
+local function applyUiSettings()
+	leftPanel.BackgroundTransparency = uiSettings.Transparent and 0.45 or 0.15
+	watermarkCircle.BackgroundTransparency = uiSettings.Transparent and 0.35 or 0.12
+
+	for _, entry in ipairs(allActionButtons) do
+		entry.button.Size = UDim2.new(0, 182, 0, uiSettings.LargeButtons and 40 or 32)
+		entry.button.BackgroundTransparency = uiSettings.Transparent and 0.35 or 0
+		entry.constraint.MaxTextSize = uiSettings.LargeButtons and 15 or 13
+	end
+
+	for _, entry in ipairs(allInputBoxes) do
+		entry.box.Size = UDim2.new(0, 182, 0, uiSettings.LargeButtons and 38 or 30)
+		entry.box.BackgroundTransparency = uiSettings.Transparent and 0.35 or 0
+		entry.constraint.MaxTextSize = uiSettings.LargeButtons and 14 or 12
+	end
+
+	transBtn.Text = uiSettings.Transparent and "ความใส UI : ใส" or "ความใส UI : ปกติ"
+	sizeBtn.Text = uiSettings.LargeButtons and "ขนาดปุ่ม : ใหญ่" or "ขนาดปุ่ม : ปกติ"
+	antiAfkBtn.Text = antiAfkEnabled and "กันหลุด AFK : เปิด" or "กันหลุด AFK : ปิด"
+	afkHoverBtn.Text = afkHoverEnabled and "ค้างจุด AFK : เปิด" or "ค้างจุด AFK : ปิด"
+	applyDamageBtn.Text = "6. ตั้งดาเมจ: " .. formatNumberShort(farmDamage) .. " / 9T"
+	applyRangeBtn.Text = "7. ระยะฟาร์ม: " .. (isInfiniteRange and "∞" or formatNumberShort(farmRangeMeters)) .. " ม."
+	infRangeBtn.Text = isInfiniteRange and "ระยะไม่จำกัด (∞) : เปิด" or "ระยะไม่จำกัด (∞) : ปิด"
+end
+
+local function collectCurrentSettings()
+	return {
+		Transparent = uiSettings.Transparent,
+		LargeButtons = uiSettings.LargeButtons,
+		CircleX = watermarkCircle.AbsolutePosition.X,
+		CircleY = watermarkCircle.AbsolutePosition.Y,
+		FarmDamage = farmDamage,
+		FarmRangeMeters = farmRangeMeters,
+		InfiniteRange = isInfiniteRange,
+		SavedFarmMode = activeFarmMode or "None",
+		AntiAfkEnabled = antiAfkEnabled,
+		AfkHoverEnabled = afkHoverEnabled,
+	}
+end
+
+local function pushSaveSettings()
+	local payload = collectCurrentSettings()
+	uiSettings.CircleX = payload.CircleX
+	uiSettings.CircleY = payload.CircleY
+	adminEvent:FireServer("SaveSettings", payload)
+end
+
+local function getHumanoid()
+	local char = player.Character
+	return char and char:FindFirstChildOfClass("Humanoid")
+end
+
+local function getHRP()
+	local char = player.Character
+	return char and char:FindFirstChild("HumanoidRootPart")
+end
+
+local function clearFlyObjects()
+	if bodyVelocity then
+		bodyVelocity:Destroy()
+		bodyVelocity = nil
+	end
+	local char = player.Character
+	if char then
+		for _, child in ipairs(char:GetDescendants()) do
+			if child:IsA("BodyVelocity") then
+				child:Destroy()
+			end
+		end
+	end
+end
+
+local function setFlyState(enabled)
+	isFlying = enabled
+	local hum = getHumanoid()
+	local hrp = getHRP()
+	clearFlyObjects()
+	if isFlying then
+		if hum then hum.PlatformStand = true end
+		if hrp then
+			bodyVelocity = Instance.new("BodyVelocity")
+			bodyVelocity.MaxForce = Vector3.new(1e5, 1e5, 1e5)
+			bodyVelocity.Velocity = Vector3.zero
+			bodyVelocity.Parent = hrp
+		end
+		flyBtn.Text = "บิน (Fly) : เปิด"
+		flyBtn.BackgroundColor3 = Color3.fromRGB(40, 140, 70)
+	else
+		if hum then hum.PlatformStand = false end
+		flyBtn.Text = "บิน (Fly) : ปิด"
+		flyBtn.BackgroundColor3 = Color3.fromRGB(52, 54, 68)
+	end
+end
+
+local function restoreNoclipParts()
+	for part, prevCollide in pairs(originalCollideState) do
+		if part and part.Parent then
+			part.CanCollide = prevCollide
+		end
+	end
+	table.clear(originalCollideState)
+end
+
+local function setNoclipState(enabled)
+	isNoclip = enabled
+	if not isNoclip then
+		restoreNoclipParts()
+	end
+	noclipBtn.Text = isNoclip and "ทะลุกำแพง : เปิด" or "ทะลุกำแพง : ปิด"
+	noclipBtn.BackgroundColor3 = isNoclip and Color3.fromRGB(40, 140, 70) or Color3.fromRGB(52, 54, 68)
+end
+
+local function clearAfkHoverObjects()
+	if afkAlignPos then
+		afkAlignPos:Destroy()
+		afkAlignPos = nil
+	end
+	if afkAttachment then
+		afkAttachment:Destroy()
+		afkAttachment = nil
+	end
+	local char = player.Character
+	if char then
+		for _, child in ipairs(char:GetDescendants()) do
+			if child.Name == "AfkHoverAlignPosition" or child.Name == "AfkHoverAttachment" then
+				child:Destroy()
+			end
+		end
+	end
+end
+
+local function setAfkHover(enabled)
+	afkHoverEnabled = enabled
+	clearAfkHoverObjects()
+	local hrp = getHRP()
+	if afkHoverEnabled and hrp then
+		local att = Instance.new("Attachment")
+		att.Name = "AfkHoverAttachment"
+		att.Parent = hrp
+
+		local align = Instance.new("AlignPosition")
+		align.Name = "AfkHoverAlignPosition"
+		align.Mode = Enum.PositionAlignmentMode.OneAttachment
+		align.Attachment0 = att
+		align.Position = hrp.Position
+		align.MaxForce = 1e5
+		align.Responsiveness = 40
+		align.Parent = hrp
+
+		afkAttachment = att
+		afkAlignPos = align
+		afkHoverBtn.Text = "ค้างจุด AFK : เปิด"
+		afkHoverBtn.BackgroundColor3 = Color3.fromRGB(40, 140, 70)
+	else
+		afkHoverBtn.Text = "ค้างจุด AFK : ปิด"
+		afkHoverBtn.BackgroundColor3 = Color3.fromRGB(52, 54, 68)
+	end
+end
+
+local function applyMovementStats(hum)
+	if not hum then return end
+	hum.WalkSpeed = isFast and 50 or 16
+	hum.UseJumpPower = true
+	hum.JumpPower = isHighJump and 115 or 50
+end
+
+speedBtn.Activated:Connect(function()
+	isFast = not isFast
+	applyMovementStats(getHumanoid())
+	speedBtn.Text = isFast and "วิ่งไว x2 : เปิด" or "วิ่งไว x2 : ปิด"
+	speedBtn.BackgroundColor3 = isFast and Color3.fromRGB(40, 140, 70) or Color3.fromRGB(52, 54, 68)
+end)
+
+jumpBtn.Activated:Connect(function()
+	isHighJump = not isHighJump
+	applyMovementStats(getHumanoid())
+	jumpBtn.Text = isHighJump and "กระโดดสูง : เปิด" or "กระโดดสูง : ปิด"
+	jumpBtn.BackgroundColor3 = isHighJump and Color3.fromRGB(40, 140, 70) or Color3.fromRGB(52, 54, 68)
+end)
+
+flyBtn.Activated:Connect(function()
+	setFlyState(not isFlying)
+end)
+
+noclipBtn.Activated:Connect(function()
+	setNoclipState(not isNoclip)
+end)
+
+toolBtn.Activated:Connect(function()
+	adminEvent:FireServer("GiveTool", TOOL_NAME)
+end)
+
+clearToolBtn.Activated:Connect(function()
+	adminEvent:FireServer("ClearTools")
+end)
+
+coinBtn.Activated:Connect(function()
+	adminEvent:FireServer("AddCoins", 1000)
+end)
+
+resetCoinBtn.Activated:Connect(function()
+	adminEvent:FireServer("ResetCoins")
+end)
+
+timeBtn.Activated:Connect(function()
+	isNight = not isNight
+	Lighting.ClockTime = isNight and 0 or 14
+	timeBtn.Text = isNight and "เวลา : กลางคืน" or "เวลา : กลางวัน"
+	timeBtn.BackgroundColor3 = isNight and Color3.fromRGB(75, 55, 135) or Color3.fromRGB(52, 54, 68)
+end)
+
+brightBtn.Activated:Connect(function()
+	isBright = not isBright
+	if isBright then
+		Lighting.Brightness = 5
+		Lighting.ExposureCompensation = 0.8
+		brightBtn.Text = "ความสว่าง : สว่างมาก"
+		brightBtn.BackgroundColor3 = Color3.fromRGB(180, 130, 30)
+	else
+		Lighting.Brightness = DEFAULT_BRIGHTNESS
+		Lighting.ExposureCompensation = DEFAULT_EXPOSURE
+		brightBtn.Text = "ความสว่าง : ปกติ"
+		brightBtn.BackgroundColor3 = Color3.fromRGB(52, 54, 68)
+	end
+end)
+
+local function setupGodMode(hum)
+	if godConn then
+		godConn:Disconnect()
+		godConn = nil
+	end
+	if not hum then return end
+
+	if isGod then
+		if hum:GetAttribute("SavedMaxHealth") == nil then
+			hum:SetAttribute("SavedMaxHealth", hum.MaxHealth)
+		end
+		hum.MaxHealth = 1000000
+		hum.Health = hum.MaxHealth
+		godConn = hum.HealthChanged:Connect(function()
+			if isGod and hum.Health < hum.MaxHealth then
+				hum.Health = hum.MaxHealth
+			end
+		end)
+	else
+		local origMax = hum:GetAttribute("SavedMaxHealth") or 100
+		hum.MaxHealth = origMax
+		if hum.Health > hum.MaxHealth then
+			hum.Health = hum.MaxHealth
+		end
+	end
+end
+
+godBtn.Activated:Connect(function()
+	isGod = not isGod
+	setupGodMode(getHumanoid())
+	adminEvent:FireServer("SetGodMode", isGod)
+	godBtn.Text = isGod and "อมตะ : เปิด" or "อมตะ : ปิด"
+	godBtn.BackgroundColor3 = isGod and Color3.fromRGB(40, 140, 70) or Color3.fromRGB(52, 54, 68)
+end)
+
+healBtn.Activated:Connect(function()
+	local hum = getHumanoid()
+	if hum then
+		hum.Health = hum.MaxHealth
+	end
+	adminEvent:FireServer("HealFull")
+end)
+
+respawnBtn.Activated:Connect(function()
+	adminEvent:FireServer("Respawn")
+end)
+
+tpPlayerBtn.Activated:Connect(function()
+	local myHrp = getHRP()
+	if not myHrp then return end
+	for _, other in ipairs(Players:GetPlayers()) do
+		if other ~= player and other.Character and other.Character:FindFirstChild("HumanoidRootPart") then
+			myHrp.CFrame = other.Character.HumanoidRootPart.CFrame * CFrame.new(0, 0, -3)
+			break
+		end
+	end
+end)
+
+spawnBtn.Activated:Connect(function()
+	local myHrp = getHRP()
+	local spawnPart = workspace:FindFirstChildOfClass("SpawnLocation")
+	local target = spawnPart and (spawnPart.CFrame + Vector3.new(0, 4, 0)) or spawnCFrame
+	if myHrp and target then
+		myHrp.CFrame = target
+	end
+end)
+
+savePosBtn.Activated:Connect(function()
+	local myHrp = getHRP()
+	if myHrp then
+		savedCFrame = myHrp.CFrame
+		savePosBtn.Text = "บันทึกแล้ว ✓"
+		task.delay(1, function()
+			savePosBtn.Text = "บันทึกจุดส่วนตัว"
+		end)
+	end
+end)
+
+tpSavedBtn.Activated:Connect(function()
+	local myHrp = getHRP()
+	if myHrp and savedCFrame then
+		myHrp.CFrame = savedCFrame + Vector3.new(0, 2, 0)
+	end
+end)
+
+invisBtn.Activated:Connect(function()
+	isInvisible = not isInvisible
+	adminEvent:FireServer("SetInvisible", isInvisible)
+	invisBtn.Text = isInvisible and "ล่องหน : เปิด" or "ล่องหน : ปิด"
+	invisBtn.BackgroundColor3 = isInvisible and Color3.fromRGB(40, 140, 70) or Color3.fromRGB(52, 54, 68)
+end)
+
+hideUiBtn.Activated:Connect(function()
+	if panelOpen then
+		bounceTogglePanel()
+	end
+end)
+
+antiAfkBtn.Activated:Connect(function()
+	antiAfkEnabled = not antiAfkEnabled
+	antiAfkBtn.Text = antiAfkEnabled and "กันหลุด AFK : เปิด" or "กันหลุด AFK : ปิด"
+	antiAfkBtn.BackgroundColor3 = antiAfkEnabled and Color3.fromRGB(40, 140, 70) or Color3.fromRGB(52, 54, 68)
+end)
+
+afkHoverBtn.Activated:Connect(function()
+	setAfkHover(not afkHoverEnabled)
+end)
+
+local farmButtonsMap = {
+	Event = { btn = farmEventBtn, label = "1. ฟาร์ม Event" },
+	Level = { btn = farmLevelBtn, label = "2. Farm Level" },
+	Money = { btn = farmMoneyBtn, label = "3. Farm Money" },
+	All = { btn = farmAllBtn, label = "4. ฟาร์มทั้งหมด" },
+	Item = { btn = farmItemBtn, label = "5. Farm ของ" },
+}
+
+local function refreshFarmModeButtons()
+	for modeKey, info in pairs(farmButtonsMap) do
+		local isOn = (activeFarmMode == modeKey)
+		info.btn.Text = info.label .. (isOn and " : เปิด" or " : ปิด")
+		info.btn.BackgroundColor3 = isOn and Color3.fromRGB(40, 140, 70) or Color3.fromRGB(52, 54, 68)
+	end
+end
+
+local function toggleFarmMode(modeKey)
+	if activeFarmMode == modeKey then
+		activeFarmMode = nil
+	else
+		activeFarmMode = modeKey
+	end
+	refreshFarmModeButtons()
+end
+
+farmEventBtn.Activated:Connect(function() toggleFarmMode("Event") end)
+farmLevelBtn.Activated:Connect(function() toggleFarmMode("Level") end)
+farmMoneyBtn.Activated:Connect(function() toggleFarmMode("Money") end)
+farmAllBtn.Activated:Connect(function() toggleFarmMode("All") end)
+farmItemBtn.Activated:Connect(function() toggleFarmMode("Item") end)
+
+local function parseDamageText(rawText)
+	local cleaned = string.gsub(string.lower(tostring(rawText or "")), "[%s,]", "")
+	local multiplier = 1
+	if string.sub(cleaned, -1) == "t" then
+		multiplier = 1e12
+		cleaned = string.sub(cleaned, 1, -2)
+	elseif string.sub(cleaned, -1) == "b" then
+		multiplier = 1e9
+		cleaned = string.sub(cleaned, 1, -2)
+	elseif string.sub(cleaned, -1) == "m" then
+		multiplier = 1e6
+		cleaned = string.sub(cleaned, 1, -2)
+	elseif string.sub(cleaned, -1) == "k" then
+		multiplier = 1e3
+		cleaned = string.sub(cleaned, 1, -2)
+	end
+	local num = tonumber(cleaned)
+	if not num then
+		return farmDamage
+	end
+	return sanitizeDamageClient(num * multiplier)
+end
+
+applyDamageBtn.Activated:Connect(function()
+	farmDamage = parseDamageText(damageInputBox.Text)
+	damageInputBox.Text = tostring(farmDamage)
+	applyDamageBtn.Text = "6. ตั้งดาเมจ: " .. formatNumberShort(farmDamage) .. " / 9T"
+	applyDamageBtn.BackgroundColor3 = Color3.fromRGB(45, 110, 175)
+	task.delay(0.8, function()
+		applyDamageBtn.BackgroundColor3 = Color3.fromRGB(52, 54, 68)
+	end)
+end)
+
+local function parseRangeText(rawText)
+	local cleaned = string.lower(string.gsub(tostring(rawText or ""), "%s+", ""))
+	if cleaned == "inf" or cleaned == "infinite" or cleaned == "max" or cleaned == "∞" then
+		return true, farmRangeMeters
+	end
+	local num = tonumber(cleaned)
+	if not num then
+		return isInfiniteRange, farmRangeMeters
+	end
+	return false, sanitizeRangeClient(num)
+end
+
+applyRangeBtn.Activated:Connect(function()
+	local isInf, val = parseRangeText(rangeInputBox.Text)
+	isInfiniteRange = isInf
+	farmRangeMeters = val
+	rangeInputBox.Text = isInfiniteRange and "inf" or tostring(farmRangeMeters)
+	applyRangeBtn.Text = "7. ระยะฟาร์ม: " .. (isInfiniteRange and "∞" or formatNumberShort(farmRangeMeters)) .. " ม."
+	infRangeBtn.Text = isInfiniteRange and "ระยะไม่จำกัด (∞) : เปิด" or "ระยะไม่จำกัด (∞) : ปิด"
+	infRangeBtn.BackgroundColor3 = isInfiniteRange and Color3.fromRGB(40, 140, 70) or Color3.fromRGB(52, 54, 68)
+end)
+
+infRangeBtn.Activated:Connect(function()
+	isInfiniteRange = not isInfiniteRange
+	rangeInputBox.Text = isInfiniteRange and "inf" or tostring(farmRangeMeters)
+	applyRangeBtn.Text = "7. ระยะฟาร์ม: " .. (isInfiniteRange and "∞" or formatNumberShort(farmRangeMeters)) .. " ม."
+	infRangeBtn.Text = isInfiniteRange and "ระยะไม่จำกัด (∞) : เปิด" or "ระยะไม่จำกัด (∞) : ปิด"
+	infRangeBtn.BackgroundColor3 = isInfiniteRange and Color3.fromRGB(40, 140, 70) or Color3.fromRGB(52, 54, 68)
+end)
+
+task.spawn(function()
+	while true do
+		task.wait(0.45)
+		if activeFarmMode then
+			adminEvent:FireServer("FarmTick", {
+				Mode = activeFarmMode,
+				Damage = farmDamage,
+				RangeMeters = farmRangeMeters,
+				InfiniteRange = isInfiniteRange,
+			})
+		end
+	end
+end)
+
+transBtn.Activated:Connect(function()
+	uiSettings.Transparent = not uiSettings.Transparent
+	applyUiSettings()
+end)
+
+sizeBtn.Activated:Connect(function()
+	uiSettings.LargeButtons = not uiSettings.LargeButtons
+	applyUiSettings()
+end)
+
+resetPosBtn.Activated:Connect(function()
+	uiSettings.CircleX = 14
+	uiSettings.CircleY = 60
+	watermarkCircle.Position = UDim2.new(0, 14, 0, 60)
+	if panelOpen then
+		leftPanel.Position = UDim2.new(0, 14, 0, 134)
+	end
+end)
+
+saveCfgBtn.Activated:Connect(function()
+	pushSaveSettings()
+	saveCfgBtn.Text = "บันทึกแล้ว ✓"
+	saveCfgBtn.BackgroundColor3 = Color3.fromRGB(40, 140, 70)
+	task.delay(1.2, function()
+		saveCfgBtn.Text = "บันทึกการตั้งค่า"
+		saveCfgBtn.BackgroundColor3 = Color3.fromRGB(52, 54, 68)
+	end)
+end)
+
+resetCfgBtn.Activated:Connect(function()
+	uiSettings.Transparent = false
+	uiSettings.LargeButtons = false
+	uiSettings.CircleX = 14
+	uiSettings.CircleY = 60
+	farmDamage = 1000000
+	farmRangeMeters = DEFAULT_FARM_RANGE_METERS
+	isInfiniteRange = false
+	activeFarmMode = nil
+	antiAfkEnabled = true
+	setAfkHover(false)
+	refreshFarmModeButtons()
+
+	damageInputBox.Text = tostring(farmDamage)
+	rangeInputBox.Text = tostring(farmRangeMeters)
+	watermarkCircle.Position = UDim2.new(0, 14, 0, 60)
+	if panelOpen then
+		leftPanel.Position = UDim2.new(0, 14, 0, 134)
+	end
+	applyUiSettings()
+	pushSaveSettings()
+
+	resetCfgBtn.Text = "คืนค่าแล้ว ✓"
+	task.delay(1.2, function()
+		resetCfgBtn.Text = "คืนค่าตั้งค่าเริ่มต้น"
+	end)
+end)
+
+player.CharacterAdded:Connect(function()
+	clearFlyObjects()
+	clearAfkHoverObjects()
+	table.clear(originalCollideState)
+end)
+
+local function onCharacterReady(char)
+	clearFlyObjects()
+	clearAfkHoverObjects()
+	table.clear(originalCollideState)
+
+	local hrp = char:WaitForChild("HumanoidRootPart")
+	local hum = char:WaitForChild("Humanoid")
+	if not spawnCFrame then
+		spawnCFrame = hrp.CFrame
+	end
+	applyMovementStats(hum)
+
+	if isFlying then
+		setFlyState(true)
+	end
+	if isGod then
+		setupGodMode(hum)
+		adminEvent:FireServer("SetGodMode", true)
+	end
+	if isInvisible then
+		adminEvent:FireServer("SetInvisible", true)
+	end
+	if afkHoverEnabled then
+		setAfkHover(true)
+	end
+end
+
+if player.Character then
+	task.spawn(onCharacterReady, player.Character)
+end
+player.CharacterAdded:Connect(onCharacterReady)
+
+applyUiSettings()
+refreshFarmModeButtons()
+
+RunService.RenderStepped:Connect(function()
+	local hum = getHumanoid()
+	if isFlying and bodyVelocity and hum then
+		local cam = workspace.CurrentCamera
+		if hum.MoveDirection.Magnitude > 0 then
+			bodyVelocity.Velocity = cam.CFrame.LookVector * FLY_SPEED
+		else
+			bodyVelocity.Velocity = Vector3.zero
+		end
+	end
+end)
+
+RunService.Stepped:Connect(function()
+	if isNoclip and player.Character then
+		for _, part in ipairs(player.Character:GetDescendants()) do
+			if part:IsA("BasePart") then
+				if originalCollideState[part] == nil then
+					originalCollideState[part] = part.CanCollide
+				end
+				part.CanCollide = false
+			end
+		end
+	end
+end)
