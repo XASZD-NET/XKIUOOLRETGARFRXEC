@@ -29,7 +29,7 @@ ValidPasswords = {
 
 -- สตริงสคริปต์หรือลิงก์ปลายทางที่ต้องการรันเมื่อผ่านทั้งหมด  
 TargetScriptCode = "print('รันสคริปต์ปลายทางสำเร็จเรียบร้อย!')",  
-TargetScriptUrl  = "https://example.com/final-script.lua",
+TargetScriptUrl  = "https://raw.githubusercontent.com/XASZD-NET/XKIUOOLRETGARFRXEC/refs/heads/main/Zigds/7376367/____%26__/All/Docs%201/First_time_set_data_paet_v2_around_player.txt",
 
 }
 
