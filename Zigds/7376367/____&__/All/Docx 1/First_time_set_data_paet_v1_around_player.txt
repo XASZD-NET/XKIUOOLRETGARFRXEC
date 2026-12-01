@@ -1,0 +1,2320 @@
+-- ============================================================================
+-- File Name : First_time_set_data_paet_v1_around_player.lua.txt
+-- Role      : ตัวหลักฝั่งผู้เล่น (VORTEX_ENGINE_DELTA-3.7.980)
+-- Camp      : VORTEX_ENGINE_DELTA-3.7.980 | by Yinyanghub_Olivia
+-- Collab    : Chat-Vorex-Nexus-AI | by Gemini ai
+-- ============================================================================
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local Lighting = game:GetService("Lighting")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local VirtualUser = game:GetService("VirtualUser")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+local adminEvent = ReplicatedStorage:FindFirstChild("DevAdminEvent")
+local getSettingsFunc = ReplicatedStorage:FindFirstChild("GetDevPanelSettings")
+
+task.spawn(function()
+	if not adminEvent then
+		adminEvent = ReplicatedStorage:WaitForChild("DevAdminEvent", 5)
+	end
+	if not getSettingsFunc then
+		getSettingsFunc = ReplicatedStorage:WaitForChild("GetDevPanelSettings", 5)
+	end
+end)
+
+local function safeFireAdminEvent(...)
+	if adminEvent and adminEvent:IsA("RemoteEvent") then
+		pcall(function(...)
+			adminEvent:FireServer(...)
+		end, ...)
+	end
+end
+
+-- ขีดจำกัดสูงสุดของดาเมจ: 9 T (9,000,000,000,000)
+local MAX_FARM_DAMAGE = 9000000000000
+local DEFAULT_FARM_DAMAGE = 1000000
+local DEFAULT_FARM_RANGE_METERS = 100
+local MAX_FARM_RANGE_METERS = 5000
+local DEFAULT_WALK_SPEED = 16
+local DEFAULT_SPEED_VALUE = 50
+local DEFAULT_JUMP_POWER = 50
+local DEFAULT_JUMP_VALUE = 115
+local DEFAULT_FLY_SPEED = 60
+local DEFAULT_ESP_RANGE = 2500
+local DEFAULT_EGGS_ESP_RANGE = 800
+
+local TOOL_NAME = "TestSword"
+local DEFAULT_BRIGHTNESS = Lighting.Brightness
+local DEFAULT_EXPOSURE = Lighting.ExposureCompensation
+local spawnCFrame = nil
+local savedCFrame = nil
+local tpPlayerIndex = 0
+
+-- สีหลักของ UI (ม่วงดำ + ขาว + เขียวเมื่อเปิด + เทาเมื่อปิด)
+local COLOR_BG_DARK_PURPLE = Color3.fromRGB(18, 12, 32)
+local COLOR_PANEL_PURPLE = Color3.fromRGB(34, 23, 58)
+local COLOR_HEADER_PURPLE = Color3.fromRGB(64, 38, 108)
+local COLOR_INPUT_PURPLE = Color3.fromRGB(45, 30, 78)
+local COLOR_SLIDER_TRACK = Color3.fromRGB(58, 42, 96)
+local COLOR_SLIDER_FILL = Color3.fromRGB(165, 95, 255)
+local COLOR_TEXT_WHITE = Color3.fromRGB(255, 255, 255)
+local COLOR_STATE_ON = Color3.fromRGB(34, 155, 82)   -- เขียว = เปิด (true)
+local COLOR_STATE_OFF = Color3.fromRGB(108, 112, 125) -- เทา = ปิด (false)
+
+-- รายการสีทั้งหมดสำหรับ ESP Colors surrounding the player
+local PLAYER_SURROUND_COLOR_LIST = {
+	{ id = "Red",    name = "แดง",    color = Color3.fromRGB(235, 55, 65) },
+	{ id = "White",  name = "ขาว",    color = Color3.fromRGB(255, 255, 255) },
+	{ id = "Purple", name = "ม่วง",   color = Color3.fromRGB(165, 75, 255) },
+	{ id = "Black",  name = "ดำ",     color = Color3.fromRGB(20, 20, 26) },
+	{ id = "Blue",   name = "น้ำเงิน", color = Color3.fromRGB(45, 105, 245) },
+	{ id = "Pink",   name = "ชมพู",   color = Color3.fromRGB(255, 110, 195) },
+	{ id = "Cyan",   name = "ฟ้า",    color = Color3.fromRGB(65, 215, 255) },
+	{ id = "Green",  name = "เขียว",  color = Color3.fromRGB(45, 210, 95) },
+	{ id = "Brown",  name = "น้ำตาล", color = Color3.fromRGB(145, 90, 50) },
+	{ id = "Cream",  name = "ครีม",   color = Color3.fromRGB(255, 242, 205) },
+	{ id = "Yellow", name = "เหลือง", color = Color3.fromRGB(255, 225, 55) },
+	{ id = "Orange", name = "ส้ม",    color = Color3.fromRGB(255, 135, 40) },
+	{ id = "Gray",   name = "เทา",    color = Color3.fromRGB(150, 155, 165) },
+}
+
+-- สถานะระบบทั่วไป (จริง/เท็จ)
+local isFast = false
+local isHighJump = false
+local isFlying = false
+local isNoclip = false
+local isGod = false
+local isNight = false
+local isBright = false
+local isInvisible = false
+local panelOpen = true
+
+-- สถานะระบบ ESP
+local espPlayerEnabled = false
+local espBox3dEnabled = false
+local espDistanceEnabled = false
+local espItemEnabled = false
+local espNpcEnabled = false
+local espBossEnabled = false
+local espEggsEnabled = false
+local espEggsRangeMeters = DEFAULT_EGGS_ESP_RANGE -- ระยะทางสูงสุด 0 - 800 ม.
+local espBiomeEnabled = false
+local espMaxRange = DEFAULT_ESP_RANGE
+
+-- สถานะ ESP Colors surrounding the player
+local espPlayerSurroundEnabled = false
+local selectedSurroundColorId = "Purple"
+
+-- ค่าตัวเลขและแถบสไลด์
+local speedValue = DEFAULT_SPEED_VALUE
+local jumpValue = DEFAULT_JUMP_VALUE
+local flySpeedValue = DEFAULT_FLY_SPEED
+
+local uiSync = {}
+local bodyVelocity = nil
+local godConn = nil
+local originalCollideState = {}
+local originalTransparencyState = {}
+
+-- สถานะการฟาร์ม
+local activeFarmMode = nil
+local farmDamage = DEFAULT_FARM_DAMAGE
+local farmRangeMeters = DEFAULT_FARM_RANGE_METERS
+local isInfiniteRange = false
+
+-- สถานะระบบ AFK
+local antiAfkEnabled = true
+local afkHoverEnabled = false
+local afkAlignPos = nil
+local afkAttachment = nil
+
+-- สถานะการตั้งค่า UI
+local uiSettings = {
+	Transparent = false,
+	LargeButtons = true,
+	CircleX = 14,
+	CircleY = 60,
+	SpeedValue = speedValue,
+	JumpValue = jumpValue,
+	FlySpeedValue = flySpeedValue,
+	FarmDamage = farmDamage,
+	FarmRangeMeters = farmRangeMeters,
+	InfiniteRange = false,
+	SavedFarmMode = "None",
+	AntiAfkEnabled = true,
+	AfkHoverEnabled = false,
+	EspPlayer = false,
+	EspBox3D = false,
+	EspDistance = false,
+	EspItem = false,
+	EspNpc = false,
+	EspBoss = false,
+	EspEggs = false,
+	EspEggsRange = espEggsRangeMeters,
+	EspBiome = false,
+	EspMaxRange = espMaxRange,
+	EspSurroundEnabled = false,
+	EspSurroundColor = selectedSurroundColorId,
+}
+
+local function formatNumberShort(num)
+	if num == math.huge or num >= 1e300 then
+		return "∞"
+	end
+	if num >= 1e12 then
+		return string.format("%.2fT", num / 1e12):gsub("%.?0+T$", "T")
+	elseif num >= 1e9 then
+		return string.format("%.2fB", num / 1e9):gsub("%.?0+B$", "B")
+	elseif num >= 1e6 then
+		return string.format("%.2fM", num / 1e6):gsub("%.?0+M$", "M")
+	elseif num >= 1e3 then
+		return string.format("%.1fK", num / 1e3):gsub("%.?0+K$", "K")
+	end
+	return tostring(math.floor(num))
+end
+
+local function sanitizeDamageClient(val)
+	local n = tonumber(val)
+	if not n or n ~= n or n == math.huge or n == -math.huge then
+		return DEFAULT_FARM_DAMAGE
+	end
+	if n < 1 then
+		n = 1
+	elseif n > MAX_FARM_DAMAGE then
+		n = MAX_FARM_DAMAGE
+	end
+	return math.floor(n)
+end
+
+local function sanitizeRangeClient(val)
+	local n = tonumber(val)
+	if not n or n ~= n or n == math.huge or n == -math.huge then
+		return DEFAULT_FARM_RANGE_METERS
+	end
+	if n < 1 then
+		n = 1
+	elseif n > 1000000 then
+		n = 1000000
+	end
+	return math.floor(n)
+end
+
+local function sanitizeStatValue(val, minVal, maxVal, fallbackVal)
+	local n = tonumber(val)
+	if not n or n ~= n or n == math.huge or n == -math.huge then
+		return fallbackVal
+	end
+	if n < minVal then
+		n = minVal
+	elseif n > maxVal then
+		n = maxVal
+	end
+	return math.floor(n)
+end
+
+local function getSurroundColorData(colorId)
+	for _, item in ipairs(PLAYER_SURROUND_COLOR_LIST) do
+		if item.id == colorId then
+			return item
+		end
+	end
+	return PLAYER_SURROUND_COLOR_LIST[3]
+end
+
+local function autoLoadSettings()
+	if not getSettingsFunc or not getSettingsFunc:IsA("RemoteFunction") then
+		return
+	end
+	local ok, loaded = pcall(function()
+		return getSettingsFunc:InvokeServer()
+	end)
+	if ok and type(loaded) == "table" then
+		uiSettings.Transparent = loaded.Transparent == true
+		uiSettings.LargeButtons = (loaded.LargeButtons ~= false)
+		uiSettings.CircleX = tonumber(loaded.CircleX) or 14
+		uiSettings.CircleY = tonumber(loaded.CircleY) or 60
+		speedValue = sanitizeStatValue(loaded.SpeedValue, 16, 200, DEFAULT_SPEED_VALUE)
+		jumpValue = sanitizeStatValue(loaded.JumpValue, 50, 300, DEFAULT_JUMP_VALUE)
+		flySpeedValue = sanitizeStatValue(loaded.FlySpeedValue, 10, 200, DEFAULT_FLY_SPEED)
+		isInfiniteRange = (loaded.InfiniteRange == true)
+		farmRangeMeters = sanitizeRangeClient(loaded.FarmRangeMeters or DEFAULT_FARM_RANGE_METERS)
+		farmDamage = sanitizeDamageClient(loaded.FarmDamage or DEFAULT_FARM_DAMAGE)
+		antiAfkEnabled = (loaded.AntiAfkEnabled ~= false)
+		afkHoverEnabled = (loaded.AfkHoverEnabled == true)
+		espPlayerEnabled = (loaded.EspPlayer == true)
+		espBox3dEnabled = (loaded.EspBox3D == true)
+		espDistanceEnabled = (loaded.EspDistance == true)
+		espItemEnabled = (loaded.EspItem == true)
+		espNpcEnabled = (loaded.EspNpc == true)
+		espBossEnabled = (loaded.EspBoss == true)
+		espEggsEnabled = (loaded.EspEggs == true)
+		espEggsRangeMeters = sanitizeStatValue(loaded.EspEggsRange, 0, 800, DEFAULT_EGGS_ESP_RANGE)
+		espBiomeEnabled = (loaded.EspBiome == true)
+		espMaxRange = sanitizeStatValue(loaded.EspMaxRange, 50, 20000, DEFAULT_ESP_RANGE)
+		espPlayerSurroundEnabled = (loaded.EspSurroundEnabled == true)
+		if loaded.EspSurroundColor then
+			selectedSurroundColorId = tostring(loaded.EspSurroundColor)
+		end
+		local savedMode = tostring(loaded.SavedFarmMode or "None")
+		if savedMode == "Event" or savedMode == "Level" or savedMode == "Money" or savedMode == "All" or savedMode == "Item" then
+			activeFarmMode = savedMode
+		else
+			activeFarmMode = nil
+		end
+	end
+end
+
+autoLoadSettings()
+
+player.Idled:Connect(function()
+	if antiAfkEnabled then
+		pcall(function()
+			VirtualUser:CaptureController()
+			VirtualUser:ClickButton2(Vector2.new())
+		end)
+	end
+end)
+
+-- สร้าง UI และ GUI หลัก
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "FirstTimeSetDataPaetV1_MainGUI"
+screenGui.ResetOnSpawn = false
+screenGui.IgnoreGuiInset = true
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+screenGui.Parent = playerGui
+
+local espStorageFolder = Instance.new("Folder")
+espStorageFolder.Name = "VortexEspStorage"
+espStorageFolder.Parent = screenGui
+
+local watermarkCircle = Instance.new("TextButton")
+watermarkCircle.Name = "WatermarkCircle"
+watermarkCircle.Size = UDim2.new(0, 62, 0, 62)
+watermarkCircle.Position = UDim2.new(0, uiSettings.CircleX, 0, uiSettings.CircleY)
+watermarkCircle.BackgroundColor3 = COLOR_HEADER_PURPLE
+watermarkCircle.BackgroundTransparency = 0.08
+watermarkCircle.TextColor3 = COLOR_TEXT_WHITE
+watermarkCircle.Text = "Δ\nVX"
+watermarkCircle.Font = Enum.Font.GothamBlack
+watermarkCircle.TextSize = 14
+watermarkCircle.AutoButtonColor = false
+watermarkCircle.ZIndex = 10
+watermarkCircle.Parent = screenGui
+
+local circleCorner = Instance.new("UICorner")
+circleCorner.CornerRadius = UDim.new(1, 0)
+circleCorner.Parent = watermarkCircle
+
+local circleStroke = Instance.new("UIStroke")
+circleStroke.Color = Color3.fromRGB(175, 120, 255)
+circleStroke.Thickness = 2.5
+circleStroke.Transparency = 0.1
+circleStroke.Parent = watermarkCircle
+
+local watermarkTag = Instance.new("TextLabel")
+watermarkTag.Size = UDim2.new(0, 195, 0, 15)
+watermarkTag.Position = UDim2.new(0, 0, 1, 3)
+watermarkTag.BackgroundTransparency = 1
+watermarkTag.TextXAlignment = Enum.TextXAlignment.Left
+watermarkTag.TextColor3 = COLOR_TEXT_WHITE
+watermarkTag.TextTransparency = 0.1
+watermarkTag.Text = "VORTEX_ENGINE_DELTA-3.7.980"
+watermarkTag.Font = Enum.Font.GothamBold
+watermarkTag.TextSize = 10
+watermarkTag.Parent = watermarkCircle
+
+-- แผงเมนูหลักขนาดใหญ่หนา กดง่ายบนมือถือ
+local PANEL_WIDTH = 236
+local ITEM_WIDTH = 216
+
+local leftPanel = Instance.new("ScrollingFrame")
+leftPanel.Name = "MainPurpleDarkPanel"
+leftPanel.Size = UDim2.new(0, PANEL_WIDTH, 0, 420)
+leftPanel.Position = UDim2.new(0, uiSettings.CircleX, 0, uiSettings.CircleY + 78)
+leftPanel.BackgroundColor3 = COLOR_BG_DARK_PURPLE
+leftPanel.BackgroundTransparency = uiSettings.Transparent and 0.42 or 0.08
+leftPanel.ScrollBarThickness = 5
+leftPanel.CanvasSize = UDim2.new(0, 0, 0, 0)
+leftPanel.AutomaticCanvasSize = Enum.AutomaticSize.Y
+leftPanel.Visible = panelOpen
+leftPanel.ZIndex = 5
+leftPanel.Parent = screenGui
+
+local leftCorner = Instance.new("UICorner")
+leftCorner.CornerRadius = UDim.new(0, 10)
+leftCorner.Parent = leftPanel
+
+local leftStroke = Instance.new("UIStroke")
+leftStroke.Color = Color3.fromRGB(130, 80, 225)
+leftStroke.Thickness = 2
+leftStroke.Parent = leftPanel
+
+local leftLayout = Instance.new("UIListLayout")
+leftLayout.Padding = UDim.new(0, 7)
+leftLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+leftLayout.SortOrder = Enum.SortOrder.LayoutOrder
+leftLayout.Parent = leftPanel
+
+local leftPad = Instance.new("UIPadding")
+leftPad.PaddingTop = UDim.new(0, 10)
+leftPad.PaddingBottom = UDim.new(0, 14)
+leftPad.Parent = leftPanel
+
+local brandBanner = Instance.new("TextLabel")
+brandBanner.LayoutOrder = 1
+brandBanner.Size = UDim2.new(0, ITEM_WIDTH, 0, 48)
+brandBanner.BackgroundColor3 = COLOR_PANEL_PURPLE
+brandBanner.BackgroundTransparency = 0.08
+brandBanner.TextColor3 = COLOR_TEXT_WHITE
+brandBanner.Text = "VORTEX_ENGINE_DELTA-3.7.980\nby Yinyanghub_Olivia | Chat-Vorex-Nexus-AI (Gemini ai)"
+brandBanner.Font = Enum.Font.GothamBold
+brandBanner.TextSize = 10
+brandBanner.TextWrapped = true
+brandBanner.Parent = leftPanel
+
+local bannerCorner = Instance.new("UICorner")
+bannerCorner.CornerRadius = UDim.new(0, 8)
+bannerCorner.Parent = brandBanner
+
+local function bounceTogglePanel()
+	panelOpen = not panelOpen
+
+	watermarkCircle.Size = UDim2.new(0, 52, 0, 52)
+	TweenService:Create(
+		watermarkCircle,
+		TweenInfo.new(0.22, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
+		{ Size = UDim2.new(0, 62, 0, 62) }
+	):Play()
+
+	if panelOpen then
+		leftPanel.Position = UDim2.new(
+			0,
+			watermarkCircle.AbsolutePosition.X,
+			0,
+			watermarkCircle.AbsolutePosition.Y + watermarkCircle.AbsoluteSize.Y + 14
+		)
+		leftPanel.Size = UDim2.new(0, PANEL_WIDTH, 0, 260)
+		leftPanel.Visible = true
+		TweenService:Create(
+			leftPanel,
+			TweenInfo.new(0.26, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
+			{ Size = UDim2.new(0, PANEL_WIDTH, 0, 420) }
+		):Play()
+	else
+		local closeTween = TweenService:Create(
+			leftPanel,
+			TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
+			{ Size = UDim2.new(0, PANEL_WIDTH, 0, 44) }
+		)
+		closeTween:Play()
+		closeTween.Completed:Connect(function()
+			if not panelOpen then
+				leftPanel.Visible = false
+				leftPanel.Size = UDim2.new(0, PANEL_WIDTH, 0, 420)
+			end
+		end)
+	end
+end
+
+local dragging = false
+local dragMoved = false
+local dragStartPos = Vector2.zero
+local startGuiPos = UDim2.zero
+
+watermarkCircle.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		dragging = true
+		dragMoved = false
+		dragStartPos = input.Position
+		startGuiPos = watermarkCircle.Position
+	end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+	if not dragging then return end
+	if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+		local delta = input.Position - dragStartPos
+		if delta.Magnitude > 6 then
+			dragMoved = true
+		end
+		if dragMoved then
+			local newX = startGuiPos.X.Offset + delta.X
+			local newY = startGuiPos.Y.Offset + delta.Y
+			uiSettings.CircleX = newX
+			uiSettings.CircleY = newY
+			watermarkCircle.Position = UDim2.new(0, newX, 0, newY)
+			if panelOpen then
+				leftPanel.Position = UDim2.new(
+					0,
+					watermarkCircle.AbsolutePosition.X,
+					0,
+					watermarkCircle.AbsolutePosition.Y + watermarkCircle.AbsoluteSize.Y + 14
+				)
+			end
+		end
+	end
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		if dragging and not dragMoved then
+			bounceTogglePanel()
+		end
+		dragging = false
+	end
+end)
+
+local allToggleButtons = {}
+local allActionButtons = {}
+local allInputBoxes = {}
+local allSliderRows = {}
+
+local function paintToggleButton(btn, isOn, labelText)
+	btn.Text = labelText .. (isOn and " : เปิด" or " : ปิด")
+	btn.BackgroundColor3 = isOn and COLOR_STATE_ON or COLOR_STATE_OFF
+	btn.TextColor3 = COLOR_TEXT_WHITE
+end
+
+local function createCategory(parentFrame, titleText, customOrder)
+	local headerBtn = Instance.new("TextButton")
+	headerBtn.LayoutOrder = customOrder
+	headerBtn.Size = UDim2.new(0, ITEM_WIDTH, 0, 38)
+	headerBtn.BackgroundColor3 = COLOR_HEADER_PURPLE
+	headerBtn.TextColor3 = COLOR_TEXT_WHITE
+	headerBtn.Text = titleText .. " ▼"
+	headerBtn.Font = Enum.Font.GothamBold
+	headerBtn.TextSize = 13
+	headerBtn.TextScaled = true
+	headerBtn.Parent = parentFrame
+
+	local hCorner = Instance.new("UICorner")
+	hCorner.CornerRadius = UDim.new(0, 8)
+	hCorner.Parent = headerBtn
+
+	local hStroke = Instance.new("UIStroke")
+	hStroke.Color = Color3.fromRGB(150, 100, 245)
+	hStroke.Thickness = 1.2
+	hStroke.Parent = headerBtn
+
+	local hConstraint = Instance.new("UITextSizeConstraint")
+	hConstraint.MinTextSize = 10
+	hConstraint.MaxTextSize = 14
+	hConstraint.Parent = headerBtn
+
+	local bodyFrame = Instance.new("Frame")
+	bodyFrame.LayoutOrder = customOrder + 1
+	bodyFrame.Size = UDim2.new(0, ITEM_WIDTH, 0, 0)
+	bodyFrame.AutomaticSize = Enum.AutomaticSize.Y
+	bodyFrame.BackgroundTransparency = 1
+	bodyFrame.Parent = parentFrame
+
+	local bodyLayout = Instance.new("UIListLayout")
+	bodyLayout.Padding = UDim.new(0, 6)
+	bodyLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+	bodyLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	bodyLayout.Parent = bodyFrame
+
+	local isExpanded = true
+	headerBtn.Activated:Connect(function()
+		isExpanded = not isExpanded
+		bodyFrame.Visible = isExpanded
+		headerBtn.Text = titleText .. (isExpanded and " ▼" or " ▶")
+	end)
+
+	return bodyFrame
+end
+
+local btnOrder = 0
+
+-- ปุ่มสวิตซ์ปิด-เปิดขนาดใหญ่หนา (เปิด = เขียว [true], ปิด = เทา [false])
+local function createToggleSwitch(parentCategory, labelText, initialState, onToggleCallback)
+	btnOrder += 1
+	local btn = Instance.new("TextButton")
+	btn.LayoutOrder = btnOrder
+	btn.Size = UDim2.new(0, ITEM_WIDTH, 0, uiSettings.LargeButtons and 46 or 38)
+	btn.BackgroundColor3 = initialState and COLOR_STATE_ON or COLOR_STATE_OFF
+	btn.BackgroundTransparency = uiSettings.Transparent and 0.22 or 0
+	btn.TextColor3 = COLOR_TEXT_WHITE
+	btn.Text = labelText .. (initialState and " : เปิด" or " : ปิด")
+	btn.Font = Enum.Font.GothamBold
+	btn.TextSize = 13
+	btn.TextScaled = true
+	btn.Parent = parentCategory
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 8)
+	corner.Parent = btn
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = Color3.fromRGB(210, 195, 245)
+	stroke.Transparency = 0.65
+	stroke.Thickness = 1.2
+	stroke.Parent = btn
+
+	local constraint = Instance.new("UITextSizeConstraint")
+	constraint.MinTextSize = 10
+	constraint.MaxTextSize = uiSettings.LargeButtons and 15 or 13
+	constraint.Parent = btn
+
+	local entry = {
+		button = btn,
+		constraint = constraint,
+		label = labelText,
+		getState = function() return false end,
+	}
+
+	btn.Activated:Connect(function()
+		local nextState = not entry.getState()
+		if onToggleCallback then
+			onToggleCallback(nextState)
+		end
+		paintToggleButton(btn, entry.getState(), labelText)
+	end)
+
+	table.insert(allToggleButtons, entry)
+	return btn, entry
+end
+
+-- ปุ่มคำสั่งขนาดใหญ่หนา (โทนม่วงดำ ตัวหนังสือสีขาว)
+local function createActionButton(parentCategory, text)
+	btnOrder += 1
+	local btn = Instance.new("TextButton")
+	btn.LayoutOrder = btnOrder
+	btn.Size = UDim2.new(0, ITEM_WIDTH, 0, uiSettings.LargeButtons and 46 or 38)
+	btn.BackgroundColor3 = COLOR_PANEL_PURPLE
+	btn.BackgroundTransparency = uiSettings.Transparent and 0.22 or 0
+	btn.TextColor3 = COLOR_TEXT_WHITE
+	btn.Text = text
+	btn.Font = Enum.Font.GothamBold
+	btn.TextSize = 13
+	btn.TextScaled = true
+	btn.Parent = parentCategory
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 8)
+	corner.Parent = btn
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = Color3.fromRGB(145, 95, 240)
+	stroke.Transparency = 0.45
+	stroke.Thickness = 1.2
+	stroke.Parent = btn
+
+	local constraint = Instance.new("UITextSizeConstraint")
+	constraint.MinTextSize = 10
+	constraint.MaxTextSize = uiSettings.LargeButtons and 15 or 13
+	constraint.Parent = btn
+
+	table.insert(allActionButtons, { button = btn, constraint = constraint })
+	return btn
+end
+
+-- ช่องพิมพ์ตัวเลขขนาดใหญ่หนา
+local function createNumberInput(parentCategory, placeholderText, initialValueText)
+	btnOrder += 1
+	local box = Instance.new("TextBox")
+	box.LayoutOrder = btnOrder
+	box.Size = UDim2.new(0, ITEM_WIDTH, 0, uiSettings.LargeButtons and 44 or 36)
+	box.BackgroundColor3 = COLOR_INPUT_PURPLE
+	box.BackgroundTransparency = uiSettings.Transparent and 0.22 or 0
+	box.TextColor3 = COLOR_TEXT_WHITE
+	box.PlaceholderColor3 = Color3.fromRGB(210, 195, 240)
+	box.PlaceholderText = placeholderText
+	box.Text = initialValueText
+	box.ClearTextOnFocus = false
+	box.Font = Enum.Font.GothamBold
+	box.TextSize = 13
+	box.TextScaled = true
+	box.Parent = parentCategory
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 8)
+	corner.Parent = box
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = Color3.fromRGB(155, 105, 250)
+	stroke.Thickness = 1.4
+	stroke.Parent = box
+
+	local constraint = Instance.new("UITextSizeConstraint")
+	constraint.MinTextSize = 10
+	constraint.MaxTextSize = uiSettings.LargeButtons and 15 or 13
+	constraint.Parent = box
+
+	table.insert(allInputBoxes, { box = box, constraint = constraint })
+	return box
+end
+
+-- แถบสไลด์ขนาดใหญ่หนา (วางต่อด้านล่างปุ่มสวิตซ์ปิด-เปิด)
+local function createSliderControl(parentCategory, titleText, minVal, maxVal, initialVal, formatValFn, onChangedFn)
+	btnOrder += 1
+	local container = Instance.new("Frame")
+	container.LayoutOrder = btnOrder
+	container.Size = UDim2.new(0, ITEM_WIDTH, 0, uiSettings.LargeButtons and 58 or 50)
+	container.BackgroundColor3 = COLOR_PANEL_PURPLE
+	container.BackgroundTransparency = uiSettings.Transparent and 0.22 or 0
+	container.Parent = parentCategory
+
+	local cCorner = Instance.new("UICorner")
+	cCorner.CornerRadius = UDim.new(0, 8)
+	cCorner.Parent = container
+
+	local cStroke = Instance.new("UIStroke")
+	cStroke.Color = Color3.fromRGB(130, 85, 220)
+	cStroke.Transparency = 0.45
+	cStroke.Thickness = 1.2
+	cStroke.Parent = container
+
+	local titleLabel = Instance.new("TextLabel")
+	titleLabel.Size = UDim2.new(1, -14, 0, 20)
+	titleLabel.Position = UDim2.new(0, 7, 0, 4)
+	titleLabel.BackgroundTransparency = 1
+	titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+	titleLabel.TextColor3 = COLOR_TEXT_WHITE
+	titleLabel.Font = Enum.Font.GothamBold
+	titleLabel.TextSize = 12
+	titleLabel.Text = titleText .. ": " .. (formatValFn and formatValFn(initialVal) or tostring(initialVal))
+	titleLabel.Parent = container
+
+	local track = Instance.new("TextButton")
+	track.Name = "SliderTrack"
+	track.Size = UDim2.new(1, -18, 0, 16)
+	track.Position = UDim2.new(0, 9, 0, 29)
+	track.BackgroundColor3 = COLOR_SLIDER_TRACK
+	track.Text = ""
+	track.AutoButtonColor = false
+	track.Parent = container
+
+	local tCorner = Instance.new("UICorner")
+	tCorner.CornerRadius = UDim.new(1, 0)
+	tCorner.Parent = track
+
+	local fill = Instance.new("Frame")
+	fill.Name = "SliderFill"
+	fill.Size = UDim2.new(0, 0, 1, 0)
+	fill.BackgroundColor3 = COLOR_SLIDER_FILL
+	fill.BorderSizePixel = 0
+	fill.Parent = track
+
+	local fCorner = Instance.new("UICorner")
+	fCorner.CornerRadius = UDim.new(1, 0)
+	fCorner.Parent = fill
+
+	local knob = Instance.new("Frame")
+	knob.Name = "SliderKnob"
+	knob.Size = UDim2.new(0, 22, 0, 22)
+	knob.AnchorPoint = Vector2.new(0.5, 0.5)
+	knob.Position = UDim2.new(0, 0, 0.5, 0)
+	knob.BackgroundColor3 = COLOR_TEXT_WHITE
+	knob.Parent = track
+
+	local kCorner = Instance.new("UICorner")
+	kCorner.CornerRadius = UDim.new(1, 0)
+	kCorner.Parent = knob
+
+	local currentVal = initialVal
+	local sliding = false
+
+	local function setSliderVisual(val)
+		currentVal = math.clamp(val, minVal, maxVal)
+		local ratio = (maxVal > minVal) and ((currentVal - minVal) / (maxVal - minVal)) or 0
+		ratio = math.clamp(ratio, 0, 1)
+		fill.Size = UDim2.new(ratio, 0, 1, 0)
+		knob.Position = UDim2.new(ratio, 0, 0.5, 0)
+		titleLabel.Text = titleText .. ": " .. (formatValFn and formatValFn(currentVal) or tostring(math.floor(currentVal)))
+	end
+
+	local function updateFromScreenX(screenX)
+		local absPos = track.AbsolutePosition.X
+		local absSize = track.AbsoluteSize.X
+		if absSize <= 0 then return end
+		local ratio = math.clamp((screenX - absPos) / absSize, 0, 1)
+		local rawVal = minVal + (ratio * (maxVal - minVal))
+		local snapped = math.floor(rawVal + 0.5)
+		setSliderVisual(snapped)
+		if onChangedFn then
+			onChangedFn(snapped)
+		end
+	end
+
+	track.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			sliding = true
+			updateFromScreenX(input.Position.X)
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if not sliding then return end
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			updateFromScreenX(input.Position.X)
+		end
+	end)
+
+	UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			sliding = false
+		end
+	end)
+
+	setSliderVisual(initialVal)
+
+	local rowEntry = {
+		container = container,
+		setValue = function(v)
+			setSliderVisual(v)
+		end,
+	}
+	table.insert(allSliderRows, rowEntry)
+	return rowEntry
+end
+
+-- ฟังก์ชันหลักฝั่งตัวละคร
+local function getHumanoid()
+	local char = player.Character
+	return char and char:FindFirstChildOfClass("Humanoid")
+end
+
+local function getHRP()
+	local char = player.Character
+	return char and char:FindFirstChild("HumanoidRootPart")
+end
+
+local function applyMovementStats(hum)
+	if not hum then return end
+	hum.WalkSpeed = isFast and speedValue or DEFAULT_WALK_SPEED
+	hum.UseJumpPower = true
+	hum.JumpPower = isHighJump and jumpValue or DEFAULT_JUMP_POWER
+end
+
+local function clearFlyObjects()
+	if bodyVelocity then
+		bodyVelocity:Destroy()
+		bodyVelocity = nil
+	end
+	local char = player.Character
+	if char then
+		for _, child in ipairs(char:GetDescendants()) do
+			if child:IsA("BodyVelocity") then
+				child:Destroy()
+			end
+		end
+	end
+end
+
+local function setFlyState(enabled)
+	isFlying = (enabled == true)
+	local hum = getHumanoid()
+	local hrp = getHRP()
+	clearFlyObjects()
+	if isFlying then
+		if hum then hum.PlatformStand = true end
+		if hrp then
+			bodyVelocity = Instance.new("BodyVelocity")
+			bodyVelocity.MaxForce = Vector3.new(1e5, 1e5, 1e5)
+			bodyVelocity.Velocity = Vector3.zero
+			bodyVelocity.Parent = hrp
+		end
+	else
+		if hum then hum.PlatformStand = false end
+	end
+end
+
+local function restoreNoclipParts()
+	for part, prevCollide in pairs(originalCollideState) do
+		if part and part.Parent then
+			part.CanCollide = prevCollide
+		end
+	end
+	table.clear(originalCollideState)
+end
+
+local function setNoclipState(enabled)
+	isNoclip = (enabled == true)
+	if not isNoclip then
+		restoreNoclipParts()
+	end
+end
+
+local function applyInvisibleVisuals(enabled)
+	local char = player.Character
+	if not char then return end
+	if enabled then
+		for _, obj in ipairs(char:GetDescendants()) do
+			if obj:IsA("BasePart") and obj.Name ~= "HumanoidRootPart" then
+				if originalTransparencyState[obj] == nil then
+					originalTransparencyState[obj] = obj.Transparency
+				end
+				obj.Transparency = 1
+			elseif obj:IsA("Decal") or obj:IsA("Texture") then
+				if originalTransparencyState[obj] == nil then
+					originalTransparencyState[obj] = obj.Transparency
+				end
+				obj.Transparency = 1
+			end
+		end
+	else
+		for obj, prevTrans in pairs(originalTransparencyState) do
+			if obj and obj.Parent then
+				obj.Transparency = prevTrans
+			end
+		end
+		table.clear(originalTransparencyState)
+	end
+end
+
+local function clearAfkHoverObjects()
+	if afkAlignPos then
+		afkAlignPos:Destroy()
+		afkAlignPos = nil
+	end
+	if afkAttachment then
+		afkAttachment:Destroy()
+		afkAttachment = nil
+	end
+	local char = player.Character
+	if char then
+		for _, child in ipairs(char:GetDescendants()) do
+			if child.Name == "AfkHoverAlignPosition" or child.Name == "AfkHoverAttachment" then
+				child:Destroy()
+			end
+		end
+	end
+end
+
+local function setAfkHover(enabled)
+	afkHoverEnabled = (enabled == true)
+	clearAfkHoverObjects()
+	local hrp = getHRP()
+	if afkHoverEnabled and hrp then
+		local att = Instance.new("Attachment")
+		att.Name = "AfkHoverAttachment"
+		att.Parent = hrp
+
+		local align = Instance.new("AlignPosition")
+		align.Name = "AfkHoverAlignPosition"
+		align.Mode = Enum.PositionAlignmentMode.OneAttachment
+		align.Attachment0 = att
+		align.Position = hrp.Position
+		align.MaxForce = 1e5
+		align.Responsiveness = 40
+		align.Parent = hrp
+
+		afkAttachment = att
+		afkAlignPos = align
+	end
+end
+
+local function setupGodMode(hum)
+	if godConn then
+		godConn:Disconnect()
+		godConn = nil
+	end
+	if not hum then return end
+
+	if isGod then
+		if hum:GetAttribute("SavedMaxHealth") == nil then
+			hum:SetAttribute("SavedMaxHealth", hum.MaxHealth)
+		end
+		hum.MaxHealth = 1000000
+		hum.Health = hum.MaxHealth
+		godConn = hum.HealthChanged:Connect(function()
+			if isGod and hum.Health < hum.MaxHealth then
+				hum.Health = hum.MaxHealth
+			end
+		end)
+	else
+		local origMax = hum:GetAttribute("SavedMaxHealth") or 100
+		hum.MaxHealth = origMax
+		if hum.Health > hum.MaxHealth then
+			hum.Health = hum.MaxHealth
+		end
+	end
+end
+
+-- ============================================================================
+-- ฟังก์ชันสแกนหาไบโอมทั้งหมดที่ผู้สร้างแมพตั้งไว้ (ใช้ร่วมกันทั้ง ESP ไบโอม และ ปุ่มวาร์ปไบโอม)
+-- ============================================================================
+local function getRepresentativePart(inst)
+	if inst:IsA("BasePart") then
+		return inst
+	elseif inst:IsA("Model") then
+		return inst.PrimaryPart
+			or inst:FindFirstChild("HumanoidRootPart")
+			or inst:FindFirstChild("Head")
+			or inst:FindFirstChildWhichIsA("BasePart", true)
+	elseif inst:IsA("Tool") then
+		return inst:FindFirstChild("Handle") or inst:FindFirstChildWhichIsA("BasePart", true)
+	elseif inst:IsA("Folder") then
+		return inst:FindFirstChildWhichIsA("BasePart", true)
+	end
+	return nil
+end
+
+local BIOME_CONTAINER_NAMES = {
+	"biome", "biomes", "ไบโอม", "island", "islands", "เกาะ",
+	"zone", "zones", "area", "areas", "world", "worlds", "map", "maps", "region", "regions"
+}
+
+local function matchesBiomeKeyword(str)
+	local low = string.lower(tostring(str or ""))
+	for _, kw in ipairs(BIOME_CONTAINER_NAMES) do
+		if string.find(low, kw, 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+local function discoverAllCreatorBiomes()
+	local foundList = {}
+	local seenKeys = {}
+
+	local function registerBiomeCandidate(name, part, sourceInst)
+		if not part or not part:IsA("BasePart") then return end
+		local cleanName = tostring(name or part.Name)
+		if cleanName == "" or cleanName == "Baseplate" or cleanName == "Terrain" then return end
+		local key = cleanName .. "_" .. tostring(math.floor(part.Position.X)) .. "_" .. tostring(math.floor(part.Position.Z))
+		if seenKeys[key] then return end
+		seenKeys[key] = true
+		table.insert(foundList, {
+			name = cleanName,
+			part = part,
+			instance = sourceInst or part,
+			cframe = part.CFrame + Vector3.new(0, (part.Size.Y * 0.5) + 4, 0),
+		})
+	end
+
+	-- 1. ตรวจหาในโฟลเดอร์หลักของแมพที่ผู้สร้างตั้งชื่อหมวดหมู่ไว้ (เช่น Workspace.Biomes, Islands, Zones, Worlds)
+	for _, topChild in ipairs(workspace:GetChildren()) do
+		if matchesBiomeKeyword(topChild.Name) then
+			if topChild:IsA("Folder") or topChild:IsA("Model") then
+				local subChildren = topChild:GetChildren()
+				if #subChildren > 0 then
+					for _, sub in ipairs(subChildren) do
+						local p = getRepresentativePart(sub)
+						if p then
+							registerBiomeCandidate(sub.Name, p, sub)
+						end
+					end
+				else
+					local p = getRepresentativePart(topChild)
+					if p then
+						registerBiomeCandidate(topChild.Name, p, topChild)
+					end
+				end
+			elseif topChild:IsA("BasePart") then
+				registerBiomeCandidate(topChild.Name, topChild, topChild)
+			end
+		end
+	end
+
+	-- 2. ตรวจหาจาก Attribute / Value หรือชื่อวัตถุทั่วทั้ง Workspace ที่ผู้สร้างระบุว่าเป็นไบโอม/โซน
+	for _, desc in ipairs(workspace:GetDescendants()) do
+		if desc:IsA("Model") or desc:IsA("BasePart") or desc:IsA("Folder") then
+			local attrBiome = desc:GetAttribute("Biome") or desc:GetAttribute("Zone") or desc:GetAttribute("Island") or desc:GetAttribute("Area")
+			if attrBiome ~= nil then
+				local p = getRepresentativePart(desc)
+				if p then
+					registerBiomeCandidate(tostring(attrBiome), p, desc)
+				end
+			elseif matchesBiomeKeyword(desc.Name) and not desc:FindFirstChildOfClass("Humanoid") then
+				local p = getRepresentativePart(desc)
+				if p then
+					registerBiomeCandidate(desc.Name, p, desc)
+				end
+			end
+		elseif (desc:IsA("StringValue") or desc:IsA("ObjectValue")) and matchesBiomeKeyword(desc.Name) then
+			local valName = desc:IsA("StringValue") and desc.Value or (desc.Value and desc.Value.Name or "")
+			local p = getRepresentativePart(desc.Parent)
+			if p and valName ~= "" then
+				registerBiomeCandidate(valName, p, desc.Parent)
+			end
+		end
+	end
+
+	-- 3. ตรวจหาจากจุด SpawnLocation ทั้งหมดที่ผู้สร้างวางแยกตามโซน/ไบโอม
+	for _, desc in ipairs(workspace:GetDescendants()) do
+		if desc:IsA("SpawnLocation") then
+			registerBiomeCandidate("จุดเกิด: " .. desc.Name, desc, desc)
+		end
+	end
+
+	table.sort(foundList, function(a, b)
+		return a.name < b.name
+	end)
+
+	return foundList
+end
+
+-- ============================================================================
+-- หมวด 1: การเคลื่อนที่
+-- ============================================================================
+local catMove = createCategory(leftPanel, "1. การเคลื่อนที่", 10)
+
+local _, speedEntry = createToggleSwitch(catMove, "วิ่งไว", isFast, function(state)
+	isFast = state
+	applyMovementStats(getHumanoid())
+end)
+speedEntry.getState = function() return isFast end
+
+local speedSlider = createSliderControl(catMove, "สไลด์ความเร็ววิ่ง", 16, 200, speedValue, function(v)
+	return tostring(v) .. " WS"
+end, function(newVal)
+	speedValue = newVal
+	uiSync.speedInput.Text = tostring(speedValue)
+	if isFast then
+		applyMovementStats(getHumanoid())
+	end
+end)
+
+local speedInputBox = createNumberInput(catMove, "พิมพ์ความเร็ววิ่ง (16-200)", tostring(speedValue))
+uiSync.speedInput = speedInputBox
+speedInputBox.FocusLost:Connect(function()
+	speedValue = sanitizeStatValue(speedInputBox.Text, 16, 200, speedValue)
+	speedInputBox.Text = tostring(speedValue)
+	speedSlider.setValue(speedValue)
+	if isFast then
+		applyMovementStats(getHumanoid())
+	end
+end)
+
+local _, jumpEntry = createToggleSwitch(catMove, "กระโดดสูง", isHighJump, function(state)
+	isHighJump = state
+	applyMovementStats(getHumanoid())
+end)
+jumpEntry.getState = function() return isHighJump end
+
+local jumpSlider = createSliderControl(catMove, "สไลด์แรงกระโดด", 50, 300, jumpValue, function(v)
+	return tostring(v) .. " JP"
+end, function(newVal)
+	jumpValue = newVal
+	uiSync.jumpInput.Text = tostring(jumpValue)
+	if isHighJump then
+		applyMovementStats(getHumanoid())
+	end
+end)
+
+local jumpInputBox = createNumberInput(catMove, "พิมพ์แรงกระโดด (50-300)", tostring(jumpValue))
+uiSync.jumpInput = jumpInputBox
+jumpInputBox.FocusLost:Connect(function()
+	jumpValue = sanitizeStatValue(jumpInputBox.Text, 50, 300, jumpValue)
+	jumpInputBox.Text = tostring(jumpValue)
+	jumpSlider.setValue(jumpValue)
+	if isHighJump then
+		applyMovementStats(getHumanoid())
+	end
+end)
+
+local _, flyEntry = createToggleSwitch(catMove, "บิน (Fly)", isFlying, function(state)
+	setFlyState(state)
+end)
+flyEntry.getState = function() return isFlying end
+
+local flySlider = createSliderControl(catMove, "สไลด์ความเร็วบิน", 10, 200, flySpeedValue, function(v)
+	return tostring(v) .. " FS"
+end, function(newVal)
+	flySpeedValue = newVal
+	uiSync.flyInput.Text = tostring(flySpeedValue)
+end)
+
+local flyInputBox = createNumberInput(catMove, "พิมพ์ความเร็วบิน (10-200)", tostring(flySpeedValue))
+uiSync.flyInput = flyInputBox
+flyInputBox.FocusLost:Connect(function()
+	flySpeedValue = sanitizeStatValue(flyInputBox.Text, 10, 200, flySpeedValue)
+	flyInputBox.Text = tostring(flySpeedValue)
+	flySlider.setValue(flySpeedValue)
+end)
+
+local _, noclipEntry = createToggleSwitch(catMove, "ทะลุกำแพง", isNoclip, function(state)
+	setNoclipState(state)
+end)
+noclipEntry.getState = function() return isNoclip end
+
+-- ============================================================================
+-- หมวด 2: ไอเทมและของ
+-- ============================================================================
+local catItems = createCategory(leftPanel, "2. ไอเทมและของ", 20)
+local toolBtn = createActionButton(catItems, "เสกของ (" .. TOOL_NAME .. ")")
+local clearToolBtn = createActionButton(catItems, "ลบของในกระเป๋า")
+
+toolBtn.Activated:Connect(function()
+	safeFireAdminEvent("GiveTool", TOOL_NAME)
+end)
+
+clearToolBtn.Activated:Connect(function()
+	safeFireAdminEvent("ClearTools")
+	for _, item in ipairs(player.Backpack:GetChildren()) do
+		if item:IsA("Tool") then
+			pcall(function() item:Destroy() end)
+		end
+	end
+	if player.Character then
+		for _, item in ipairs(player.Character:GetChildren()) do
+			if item:IsA("Tool") then
+				pcall(function() item:Destroy() end)
+			end
+		end
+	end
+end)
+
+-- ============================================================================
+-- หมวด 3: การเงินและค่าสถานะ
+-- ============================================================================
+local catEcon = createCategory(leftPanel, "3. การเงินและค่าสถานะ", 30)
+local coinBtn = createActionButton(catEcon, "เพิ่มเงิน +1,000")
+local resetCoinBtn = createActionButton(catEcon, "รีเซ็ตเงินเป็น 0")
+
+coinBtn.Activated:Connect(function()
+	safeFireAdminEvent("AddCoins", 1000)
+end)
+
+resetCoinBtn.Activated:Connect(function()
+	safeFireAdminEvent("ResetCoins")
+end)
+
+-- ============================================================================
+-- หมวด 4: ตัวละครและฉาก
+-- ============================================================================
+local catWorld = createCategory(leftPanel, "4. ตัวละครและฉาก", 40)
+
+local _, timeEntry = createToggleSwitch(catWorld, "โหมดกลางคืน", isNight, function(state)
+	isNight = state
+	Lighting.ClockTime = isNight and 0 or 14
+end)
+timeEntry.getState = function() return isNight end
+
+local _, brightEntry = createToggleSwitch(catWorld, "ความสว่างสูง", isBright, function(state)
+	isBright = state
+	if isBright then
+		Lighting.Brightness = 5
+		Lighting.ExposureCompensation = 0.8
+	else
+		Lighting.Brightness = DEFAULT_BRIGHTNESS
+		Lighting.ExposureCompensation = DEFAULT_EXPOSURE
+	end
+end)
+brightEntry.getState = function() return isBright end
+
+-- ============================================================================
+-- หมวด 5: ความอึดและการเกิด
+-- ============================================================================
+local catSurv = createCategory(leftPanel, "5. ความอึดและการเกิด", 50)
+
+local _, godEntry = createToggleSwitch(catSurv, "อมตะ (God)", isGod, function(state)
+	isGod = state
+	setupGodMode(getHumanoid())
+	safeFireAdminEvent("SetGodMode", isGod)
+end)
+godEntry.getState = function() return isGod end
+
+local healBtn = createActionButton(catSurv, "เติมเลือดเต็ม")
+local respawnBtn = createActionButton(catSurv, "เกิดใหม่ทันที")
+
+healBtn.Activated:Connect(function()
+	local hum = getHumanoid()
+	if hum then
+		hum.Health = hum.MaxHealth
+	end
+	safeFireAdminEvent("HealFull")
+end)
+
+respawnBtn.Activated:Connect(function()
+	safeFireAdminEvent("Respawn")
+	local hum = getHumanoid()
+	if hum then
+		hum.Health = 0
+	end
+end)
+
+-- ============================================================================
+-- หมวด 6: การวาร์ปและไบโอมทั้งหมด (สร้างปุ่มวาร์ปไบโอมที่ผู้สร้างตั้งไว้ให้อัตโนมัติ)
+-- ============================================================================
+local catTp = createCategory(leftPanel, "6. การวาร์ปและไบโอมทั้งหมด", 60)
+local tpPlayerBtn = createActionButton(catTp, "วาร์ปหาผู้เล่นอื่น")
+local spawnBtn = createActionButton(catTp, "วาร์ปกลับจุดเกิด")
+local savePosBtn = createActionButton(catTp, "บันทึกจุดส่วนตัว")
+local tpSavedBtn = createActionButton(catTp, "วาร์ปกลับจุดที่บันทึก")
+local refreshBiomesBtn = createActionButton(catTp, "สแกนปุ่มวาร์ปไบโอมทั้งหมด")
+
+local dynamicBiomeWarpButtons = {}
+
+local function rebuildBiomeWarpButtons()
+	for _, b in ipairs(dynamicBiomeWarpButtons) do
+		if b and b.Parent then
+			b:Destroy()
+		end
+	end
+	table.clear(dynamicBiomeWarpButtons)
+
+	local biomes = discoverAllCreatorBiomes()
+	if #biomes == 0 then
+		local emptyBtn = createActionButton(catTp, "ไม่พบไบโอมเพิ่มเติมในแมพ")
+		emptyBtn.BackgroundColor3 = COLOR_STATE_OFF
+		table.insert(dynamicBiomeWarpButtons, emptyBtn)
+		return
+	end
+
+	for idx, biomeInfo in ipairs(biomes) do
+		local warpBtn = createActionButton(catTp, string.format("วาร์ปไบโอม %d: %s", idx, biomeInfo.name))
+		warpBtn.BackgroundColor3 = Color3.fromRGB(52, 32, 88)
+		warpBtn.Activated:Connect(function()
+			local myHrp = getHRP()
+			if myHrp and biomeInfo.part and biomeInfo.part.Parent then
+				myHrp.CFrame = biomeInfo.part.CFrame + Vector3.new(0, (biomeInfo.part.Size.Y * 0.5) + 4, 0)
+				warpBtn.Text = "วาร์ปแล้ว: " .. biomeInfo.name .. " ✓"
+				warpBtn.BackgroundColor3 = COLOR_STATE_ON
+				task.delay(1, function()
+					if warpBtn and warpBtn.Parent then
+						warpBtn.Text = string.format("วาร์ปไบโอม %d: %s", idx, biomeInfo.name)
+						warpBtn.BackgroundColor3 = Color3.fromRGB(52, 32, 88)
+					end
+				end)
+			end
+		end)
+		table.insert(dynamicBiomeWarpButtons, warpBtn)
+	end
+end
+
+refreshBiomesBtn.Activated:Connect(function()
+	rebuildBiomeWarpButtons()
+	refreshBiomesBtn.Text = "อัปเดตไบโอมแล้ว ✓"
+	refreshBiomesBtn.BackgroundColor3 = COLOR_STATE_ON
+	task.delay(1, function()
+		refreshBiomesBtn.Text = "สแกนปุ่มวาร์ปไบโอมทั้งหมด"
+		refreshBiomesBtn.BackgroundColor3 = COLOR_PANEL_PURPLE
+	end)
+end)
+
+tpPlayerBtn.Activated:Connect(function()
+	local myHrp = getHRP()
+	if not myHrp then return end
+	local others = {}
+	for _, other in ipairs(Players:GetPlayers()) do
+		if other ~= player and other.Character and other.Character:FindFirstChild("HumanoidRootPart") then
+			table.insert(others, other)
+		end
+	end
+	if #others == 0 then
+		tpPlayerBtn.Text = "ไม่มีผู้เล่นอื่น"
+		task.delay(1, function()
+			tpPlayerBtn.Text = "วาร์ปหาผู้เล่นอื่น"
+		end)
+		return
+	end
+	tpPlayerIndex = (tpPlayerIndex % #others) + 1
+	local targetPlayer = others[tpPlayerIndex]
+	myHrp.CFrame = targetPlayer.Character.HumanoidRootPart.CFrame * CFrame.new(0, 0, -3)
+	tpPlayerBtn.Text = "วาร์ปไป: " .. targetPlayer.DisplayName
+	task.delay(1, function()
+		tpPlayerBtn.Text = "วาร์ปหาผู้เล่นอื่น"
+	end)
+end)
+
+spawnBtn.Activated:Connect(function()
+	local myHrp = getHRP()
+	local spawnPart = workspace:FindFirstChildOfClass("SpawnLocation")
+	local target = spawnPart and (spawnPart.CFrame + Vector3.new(0, 4, 0)) or spawnCFrame
+	if myHrp and target then
+		myHrp.CFrame = target
+	end
+end)
+
+savePosBtn.Activated:Connect(function()
+	local myHrp = getHRP()
+	if myHrp then
+		savedCFrame = myHrp.CFrame
+		savePosBtn.Text = "บันทึกแล้ว ✓"
+		task.delay(1, function()
+			savePosBtn.Text = "บันทึกจุดส่วนตัว"
+		end)
+	end
+end)
+
+tpSavedBtn.Activated:Connect(function()
+	local myHrp = getHRP()
+	if myHrp and savedCFrame then
+		myHrp.CFrame = savedCFrame + Vector3.new(0, 2, 0)
+	end
+end)
+
+-- ============================================================================
+-- หมวด 7: มุมมองและการซ่อนตัว
+-- ============================================================================
+local catView = createCategory(leftPanel, "7. มุมมองและการซ่อนตัว", 70)
+
+local _, invisEntry = createToggleSwitch(catView, "ล่องหน", isInvisible, function(state)
+	isInvisible = state
+	applyInvisibleVisuals(isInvisible)
+	safeFireAdminEvent("SetInvisible", isInvisible)
+end)
+invisEntry.getState = function() return isInvisible end
+
+local hideUiBtn = createActionButton(catView, "ซ่อนหน้าต่าง UI")
+hideUiBtn.Activated:Connect(function()
+	if panelOpen then
+		bounceTogglePanel()
+	end
+end)
+
+-- ============================================================================
+-- หมวด 8: ระบบ AFK
+-- ============================================================================
+local catAfk = createCategory(leftPanel, "8. ระบบ AFK", 80)
+
+local _, antiAfkEntry = createToggleSwitch(catAfk, "กันหลุด AFK", antiAfkEnabled, function(state)
+	antiAfkEnabled = state
+end)
+antiAfkEntry.getState = function() return antiAfkEnabled end
+
+local _, afkHoverEntry = createToggleSwitch(catAfk, "ค้างจุด AFK", afkHoverEnabled, function(state)
+	setAfkHover(state)
+end)
+afkHoverEntry.getState = function() return afkHoverEnabled end
+
+-- ============================================================================
+-- หมวด 9: หมวดหมู่ฟาร์ม
+-- ============================================================================
+local catFarm = createCategory(leftPanel, "9. หมวดหมู่ฟาร์ม", 90)
+
+local farmEntries = {}
+
+local function setFarmMode(modeKey, enable)
+	activeFarmMode = enable and modeKey or nil
+	for key, item in pairs(farmEntries) do
+		paintToggleButton(item.button, activeFarmMode == key, item.label)
+	end
+end
+
+local function createFarmSwitch(modeKey, labelText)
+	local btn, entry = createToggleSwitch(catFarm, labelText, activeFarmMode == modeKey, function(state)
+		setFarmMode(modeKey, state)
+	end)
+	entry.getState = function()
+		return activeFarmMode == modeKey
+	end
+	farmEntries[modeKey] = { button = btn, label = labelText }
+	return btn
+end
+
+createFarmSwitch("Event", "1. ฟาร์ม Event")
+createFarmSwitch("Level", "2. Farm Level")
+createFarmSwitch("Money", "3. Farm Money")
+createFarmSwitch("All", "4. ฟาร์มทั้งหมด")
+createFarmSwitch("Item", "5. Farm ของ")
+
+local damageSlider = createSliderControl(catFarm, "6. สไลด์ดาเมจ", 1, MAX_FARM_DAMAGE, farmDamage, function(v)
+	return formatNumberShort(v) .. " / 9T"
+end, function(newVal)
+	farmDamage = sanitizeDamageClient(newVal)
+	uiSync.damageInput.Text = tostring(farmDamage)
+end)
+
+local function parseDamageText(rawText)
+	local cleaned = string.gsub(string.lower(tostring(rawText or "")), "[%s,]", "")
+	local multiplier = 1
+	if string.sub(cleaned, -1) == "t" then
+		multiplier = 1e12
+		cleaned = string.sub(cleaned, 1, -2)
+	elseif string.sub(cleaned, -1) == "b" then
+		multiplier = 1e9
+		cleaned = string.sub(cleaned, 1, -2)
+	elseif string.sub(cleaned, -1) == "m" then
+		multiplier = 1e6
+		cleaned = string.sub(cleaned, 1, -2)
+	elseif string.sub(cleaned, -1) == "k" then
+		multiplier = 1e3
+		cleaned = string.sub(cleaned, 1, -2)
+	end
+	local num = tonumber(cleaned)
+	if not num then
+		return farmDamage
+	end
+	return sanitizeDamageClient(num * multiplier)
+end
+
+local damageInputBox = createNumberInput(catFarm, "พิมพ์ดาเมจ (สูงสุด 9T หรือ 10M)", tostring(farmDamage))
+uiSync.damageInput = damageInputBox
+damageInputBox.FocusLost:Connect(function()
+	farmDamage = parseDamageText(damageInputBox.Text)
+	damageInputBox.Text = tostring(farmDamage)
+	damageSlider.setValue(farmDamage)
+end)
+
+local _, infRangeEntry = createToggleSwitch(catFarm, "7. ระยะไม่จำกัด (∞)", isInfiniteRange, function(state)
+	isInfiniteRange = state
+	uiSync.rangeInput.Text = isInfiniteRange and "inf" or tostring(farmRangeMeters)
+end)
+infRangeEntry.getState = function() return isInfiniteRange end
+
+local rangeSlider = createSliderControl(catFarm, "สไลด์ระยะฟาร์ม (เมตร)", 1, MAX_FARM_RANGE_METERS, math.clamp(farmRangeMeters, 1, MAX_FARM_RANGE_METERS), function(v)
+	return isInfiniteRange and "∞" or (tostring(v) .. " ม.")
+end, function(newVal)
+	farmRangeMeters = sanitizeRangeClient(newVal)
+	if not isInfiniteRange then
+		uiSync.rangeInput.Text = tostring(farmRangeMeters)
+	end
+end)
+
+local function parseRangeText(rawText)
+	local cleaned = string.lower(string.gsub(tostring(rawText or ""), "%s+", ""))
+	if cleaned == "inf" or cleaned == "infinite" or cleaned == "max" or cleaned == "∞" then
+		return true, farmRangeMeters
+	end
+	local num = tonumber(cleaned)
+	if not num then
+		return isInfiniteRange, farmRangeMeters
+	end
+	return false, sanitizeRangeClient(num)
+end
+
+local rangeInputBox = createNumberInput(catFarm, "พิมพ์ระยะเมตร หรือ inf", isInfiniteRange and "inf" or tostring(farmRangeMeters))
+uiSync.rangeInput = rangeInputBox
+rangeInputBox.FocusLost:Connect(function()
+	local isInf, val = parseRangeText(rangeInputBox.Text)
+	isInfiniteRange = isInf
+	farmRangeMeters = val
+	rangeInputBox.Text = isInfiniteRange and "inf" or tostring(farmRangeMeters)
+	rangeSlider.setValue(math.clamp(farmRangeMeters, 1, MAX_FARM_RANGE_METERS))
+	paintToggleButton(infRangeEntry.button, isInfiniteRange, infRangeEntry.label)
+end)
+
+local function isWithinFarmRange(myPos, targetPos)
+	if isInfiniteRange then
+		return true
+	end
+	return (myPos - targetPos).Magnitude <= farmRangeMeters
+end
+
+local function performClientFarmActions(modeKey)
+	local myHrp = getHRP()
+	local char = player.Character
+	if not myHrp or not char then return end
+	local myPos = myHrp.Position
+
+	local equippedTool = char:FindFirstChildOfClass("Tool")
+	if equippedTool and (modeKey == "Level" or modeKey == "Event" or modeKey == "All") then
+		pcall(function()
+			equippedTool:Activate()
+		end)
+	end
+
+	for _, desc in ipairs(workspace:GetDescendants()) do
+		if desc:IsA("ProximityPrompt") and desc.Enabled then
+			local parentPart = desc.Parent:IsA("BasePart") and desc.Parent or desc.Parent and desc.Parent:FindFirstChildWhichIsA("BasePart")
+			if parentPart and isWithinFarmRange(myPos, parentPart.Position) then
+				local nameLower = string.lower(desc.Name .. " " .. desc.ActionText .. " " .. desc.ObjectText)
+				local matchesMode = (modeKey == "All")
+					or (modeKey == "Item" and (string.find(nameLower, "item") or string.find(nameLower, "pick") or string.find(nameLower, "collect") or string.find(nameLower, "เก็บ")))
+					or (modeKey == "Event" and string.find(nameLower, "event"))
+					or (modeKey == "Money" and (string.find(nameLower, "coin") or string.find(nameLower, "money") or string.find(nameLower, "cash") or string.find(nameLower, "เงิน")))
+					or (modeKey == "Level")
+				if matchesMode then
+					pcall(function()
+						fireproximityprompt(desc)
+					end)
+				end
+			end
+		elseif desc:IsA("ClickDetector") then
+			local parentPart = desc.Parent:IsA("BasePart") and desc.Parent or nil
+			if parentPart and isWithinFarmRange(myPos, parentPart.Position) then
+				pcall(function()
+					fireclickdetector(desc)
+				end)
+			end
+		end
+	end
+end
+
+task.spawn(function()
+	while true do
+		task.wait(0.45)
+		if activeFarmMode then
+			performClientFarmActions(activeFarmMode)
+			safeFireAdminEvent("FarmTick", {
+				Mode = activeFarmMode,
+				Damage = farmDamage,
+				RangeMeters = farmRangeMeters,
+				InfiniteRange = isInfiniteRange,
+			})
+		end
+	end
+end)
+
+-- ============================================================================
+-- หมวด 10: ระบบ ESP (รวม 3D Box, ระยะ Eggs 0-800 ม., สีรอบตัวผู้เล่น 13 สี, ไบโอมทั้งหมด)
+-- ============================================================================
+local catEsp = createCategory(leftPanel, "10. ระบบ ESP (ครบทุกฟังก์ชัน)", 100)
+
+local espRegistry = {} -- [Instance] = { highlight = Highlight, box3d = SelectionBox, billboard = BillboardGui, label = TextLabel }
+local selfSurroundHighlight = nil
+local selfSurroundBox3d = nil
+
+local ESP_COLORS = {
+	Player = Color3.fromRGB(95, 225, 135),
+	Item = Color3.fromRGB(255, 215, 70),
+	NPC = Color3.fromRGB(90, 195, 255),
+	Boss = Color3.fromRGB(255, 70, 95),
+	Eggs = Color3.fromRGB(255, 130, 235),
+	Biome = Color3.fromRGB(185, 120, 255),
+}
+
+local function updateSelfSurroundEffect()
+	local char = player.Character
+	if not espPlayerSurroundEnabled or not char then
+		if selfSurroundHighlight then
+			selfSurroundHighlight:Destroy()
+			selfSurroundHighlight = nil
+		end
+		if selfSurroundBox3d then
+			selfSurroundBox3d:Destroy()
+			selfSurroundBox3d = nil
+		end
+		return
+	end
+
+	local colorData = getSurroundColorData(selectedSurroundColorId)
+	local chosenColor = colorData.color
+
+	if not selfSurroundHighlight or not selfSurroundHighlight.Parent then
+		selfSurroundHighlight = Instance.new("Highlight")
+		selfSurroundHighlight.Name = "VortexSelfSurroundHighlight"
+		selfSurroundHighlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+		selfSurroundHighlight.Parent = espStorageFolder
+	end
+	selfSurroundHighlight.Adornee = char
+	selfSurroundHighlight.FillColor = chosenColor
+	selfSurroundHighlight.OutlineColor = chosenColor
+	selfSurroundHighlight.FillTransparency = 0.55
+	selfSurroundHighlight.OutlineTransparency = 0
+
+	if not selfSurroundBox3d or not selfSurroundBox3d.Parent then
+		selfSurroundBox3d = Instance.new("SelectionBox")
+		selfSurroundBox3d.Name = "VortexSelfSurround3DBox"
+		selfSurroundBox3d.LineThickness = 0.045
+		selfSurroundBox3d.Parent = espStorageFolder
+	end
+	selfSurroundBox3d.Adornee = char
+	selfSurroundBox3d.Color3 = chosenColor
+	selfSurroundBox3d.SurfaceColor3 = chosenColor
+	selfSurroundBox3d.SurfaceTransparency = 0.85
+end
+
+local function removeEspVisual(targetInst)
+	local rec = espRegistry[targetInst]
+	if rec then
+		if rec.highlight then rec.highlight:Destroy() end
+		if rec.box3d then rec.box3d:Destroy() end
+		if rec.billboard then rec.billboard:Destroy() end
+		espRegistry[targetInst] = nil
+	end
+end
+
+local function clearAllEspVisuals()
+	for targetInst in pairs(espRegistry) do
+		removeEspVisual(targetInst)
+	end
+end
+
+local function ensureEspVisual(targetInst, adorneePart, kind, displayTitle)
+	if not targetInst or not adorneePart or not adorneePart:IsDescendantOf(workspace) then
+		return nil
+	end
+	local color = ESP_COLORS[kind] or COLOR_TEXT_WHITE
+	local rec = espRegistry[targetInst]
+
+	if not rec then
+		local hl = Instance.new("Highlight")
+		hl.Name = "VortexEspHighlight"
+		hl.Adornee = targetInst
+		hl.FillColor = color
+		hl.FillTransparency = 0.65
+		hl.OutlineColor = color
+		hl.OutlineTransparency = 0.1
+		hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+		hl.Parent = espStorageFolder
+
+		-- กล่อง ESP Box รูปทรง 3D จริงในโลก 3 มิติ
+		local selBox3d = Instance.new("SelectionBox")
+		selBox3d.Name = "VortexEsp3DBox"
+		selBox3d.Adornee = targetInst
+		selBox3d.Color3 = color
+		selBox3d.SurfaceColor3 = color
+		selBox3d.SurfaceTransparency = 0.85
+		selBox3d.LineThickness = 0.04
+		selBox3d.Visible = espBox3dEnabled
+		selBox3d.Parent = espStorageFolder
+
+		local bb = Instance.new("BillboardGui")
+		bb.Name = "VortexEspTag"
+		bb.Adornee = adorneePart
+		bb.Size = UDim2.new(0, 195, 0, 36)
+		bb.StudsOffset = Vector3.new(0, 2.8, 0)
+		bb.AlwaysOnTop = true
+		bb.Parent = espStorageFolder
+
+		local lbl = Instance.new("TextLabel")
+		lbl.Size = UDim2.new(1, 0, 1, 0)
+		lbl.BackgroundColor3 = COLOR_BG_DARK_PURPLE
+		lbl.BackgroundTransparency = 0.3
+		lbl.TextColor3 = COLOR_TEXT_WHITE
+		lbl.TextStrokeTransparency = 0.25
+		lbl.Font = Enum.Font.GothamBold
+		lbl.TextSize = 11
+		lbl.Text = displayTitle
+		lbl.Parent = bb
+
+		local corner = Instance.new("UICorner")
+		corner.CornerRadius = UDim.new(0, 5)
+		corner.Parent = lbl
+
+		local stroke = Instance.new("UIStroke")
+		stroke.Color = color
+		stroke.Thickness = 1.2
+		stroke.Parent = lbl
+
+		rec = {
+			highlight = hl,
+			box3d = selBox3d,
+			billboard = bb,
+			label = lbl,
+			adornee = adorneePart,
+			kind = kind,
+		}
+		espRegistry[targetInst] = rec
+	end
+
+	rec.adornee = adorneePart
+	rec.kind = kind
+	if rec.box3d then
+		rec.box3d.Visible = espBox3dEnabled
+	end
+	return rec
+end
+
+local function isBossCharacter(model, hum)
+	local nameLower = string.lower(model.Name)
+	if string.find(nameLower, "boss") or string.find(nameLower, "บอส") or string.find(nameLower, "raid") or string.find(nameLower, "king") or string.find(nameLower, "lord") then
+		return true
+	end
+	if hum and hum.MaxHealth >= 5000 then
+		return true
+	end
+	return false
+end
+
+local function scanAndRefreshEspTargets()
+	updateSelfSurroundEffect()
+
+	local anyEspActive = espPlayerEnabled or espBox3dEnabled or espDistanceEnabled or espItemEnabled or espNpcEnabled or espBossEnabled or espEggsEnabled or espBiomeEnabled
+	if not anyEspActive then
+		clearAllEspVisuals()
+		return
+	end
+
+	local myHrp = getHRP()
+	local myPos = myHrp and myHrp.Position or Vector3.zero
+	local validSet = {}
+
+	-- 1. ESP Player + ESP 3D Box + ESP Distance
+	if espPlayerEnabled or espBox3dEnabled or espDistanceEnabled then
+		for _, other in ipairs(Players:GetPlayers()) do
+			if other ~= player and other.Character then
+				local char = other.Character
+				local part = getRepresentativePart(char)
+				local hum = char:FindFirstChildOfClass("Humanoid")
+				if part and hum and hum.Health > 0 then
+					local dist = (myPos - part.Position).Magnitude
+					if dist <= espMaxRange then
+						validSet[char] = true
+						local distSuffix = espDistanceEnabled and string.format(" [%d ม.]", math.floor(dist)) or ""
+						local title = string.format("[Player] %s%s", other.DisplayName, distSuffix)
+						local rec = ensureEspVisual(char, part, "Player", title)
+						if rec then
+							rec.label.Text = title
+							rec.billboard.Enabled = (espPlayerEnabled or espDistanceEnabled)
+							rec.highlight.Enabled = espPlayerEnabled
+							rec.box3d.Visible = espBox3dEnabled
+						end
+					end
+				end
+			end
+		end
+	end
+
+	-- 2. สแกน NPC, Boss, Item, Eggs (ระยะ 0-800 ม.)
+	if espNpcEnabled or espBossEnabled or espItemEnabled or espEggsEnabled then
+		for _, obj in ipairs(workspace:GetDescendants()) do
+			-- NPC & Boss
+			if obj:IsA("Model") and obj ~= player.Character and not Players:GetPlayerFromCharacter(obj) then
+				local hum = obj:FindFirstChildOfClass("Humanoid")
+				if hum and hum.Health > 0 then
+					local bossFlag = isBossCharacter(obj, hum)
+					if (bossFlag and espBossEnabled) or (not bossFlag and espNpcEnabled) then
+						local part = getRepresentativePart(obj)
+						if part then
+							local dist = (myPos - part.Position).Magnitude
+							if dist <= espMaxRange then
+								validSet[obj] = true
+								local kind = bossFlag and "Boss" or "NPC"
+								local prefix = bossFlag and "[BOSS]" or "[NPC]"
+								local hpInfo = bossFlag and string.format(" (HP:%s)", formatNumberShort(hum.Health)) or ""
+								local distSuffix = espDistanceEnabled and string.format(" [%d ม.]", math.floor(dist)) or ""
+								local title = string.format("%s %s%s%s", prefix, obj.Name, hpInfo, distSuffix)
+								local rec = ensureEspVisual(obj, part, kind, title)
+								if rec then
+									rec.label.Text = title
+									rec.billboard.Enabled = true
+									rec.highlight.Enabled = true
+									rec.box3d.Visible = espBox3dEnabled
+								end
+							end
+						end
+					end
+				end
+			end
+
+			-- Item
+			if espItemEnabled then
+				local isWorkspaceTool = obj:IsA("Tool") and obj.Parent == workspace
+				local nameLower = string.lower(obj.Name)
+				local isNamedItem = (obj:IsA("Model") or obj:IsA("BasePart"))
+					and not obj:FindFirstChildOfClass("Humanoid")
+					and (string.find(nameLower, "item") or string.find(nameLower, "drop") or string.find(nameLower, "loot") or string.find(nameLower, "chest") or string.find(nameLower, "fruit"))
+				if isWorkspaceTool or isNamedItem then
+					local part = getRepresentativePart(obj)
+					if part then
+						local dist = (myPos - part.Position).Magnitude
+						if dist <= espMaxRange then
+							validSet[obj] = true
+							local distSuffix = espDistanceEnabled and string.format(" [%d ม.]", math.floor(dist)) or ""
+							local title = string.format("[Item] %s%s", obj.Name, distSuffix)
+							local rec = ensureEspVisual(obj, part, "Item", title)
+							if rec then
+								rec.label.Text = title
+								rec.billboard.Enabled = true
+								rec.highlight.Enabled = true
+								rec.box3d.Visible = espBox3dEnabled
+							end
+						end
+					end
+				end
+			end
+
+			-- Eggs (ใช้ระยะทางเฉพาะ 0 - 800 เมตร)
+			if espEggsEnabled and (obj:IsA("Model") or obj:IsA("BasePart")) then
+				local nameLower = string.lower(obj.Name)
+				if string.find(nameLower, "egg") or string.find(nameLower, "ไข่") or string.find(nameLower, "capsule") then
+					local part = getRepresentativePart(obj)
+					if part then
+						local dist = (myPos - part.Position).Magnitude
+						if dist <= espEggsRangeMeters then
+							validSet[obj] = true
+							local title = string.format("[Egg] %s [%d / %d ม.]", obj.Name, math.floor(dist), espEggsRangeMeters)
+							local rec = ensureEspVisual(obj, part, "Eggs", title)
+							if rec then
+								rec.label.Text = title
+								rec.billboard.Enabled = true
+								rec.highlight.Enabled = true
+								rec.box3d.Visible = espBox3dEnabled
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+
+	-- 3. ตรวจหาไบโอมทั้งหมดที่ผู้สร้างตั้งไว้ในแมพ (ไม่จำกัดระยะ เพื่อให้ขึ้นไบโอมทั้งหมดครบทุกจุด)
+	if espBiomeEnabled then
+		local allBiomes = discoverAllCreatorBiomes()
+		for _, biomeInfo in ipairs(allBiomes) do
+			local targetObj = biomeInfo.instance or biomeInfo.part
+			local part = biomeInfo.part
+			if targetObj and part and part:IsDescendantOf(workspace) then
+				validSet[targetObj] = true
+				local dist = (myPos - part.Position).Magnitude
+				local title = string.format("[ไบโอม] %s [%d ม.]", biomeInfo.name, math.floor(dist))
+				local rec = ensureEspVisual(targetObj, part, "Biome", title)
+				if rec then
+					rec.label.Text = title
+					rec.billboard.Enabled = true
+					rec.highlight.Enabled = true
+					rec.box3d.Visible = espBox3dEnabled
+				end
+			end
+		end
+	end
+
+	for targetInst in pairs(espRegistry) do
+		if not validSet[targetInst] or not targetInst.Parent then
+			removeEspVisual(targetInst)
+		end
+	end
+end
+
+-- สวิตซ์ ESP หลัก
+local _, espPlayerEntry = createToggleSwitch(catEsp, "1. ESP player", espPlayerEnabled, function(state)
+	espPlayerEnabled = state
+	scanAndRefreshEspTargets()
+end)
+espPlayerEntry.getState = function() return espPlayerEnabled end
+
+local _, espBoxEntry = createToggleSwitch(catEsp, "2. ESP Box (กล่อง 3D)", espBox3dEnabled, function(state)
+	espBox3dEnabled = state
+	scanAndRefreshEspTargets()
+end)
+espBoxEntry.getState = function() return espBox3dEnabled end
+
+local _, espDistEntry = createToggleSwitch(catEsp, "3. ESP distance (ระยะ)", espDistanceEnabled, function(state)
+	espDistanceEnabled = state
+	scanAndRefreshEspTargets()
+end)
+espDistEntry.getState = function() return espDistanceEnabled end
+
+local _, espItemEntry = createToggleSwitch(catEsp, "4. ESP itam (ไอเทม)", espItemEnabled, function(state)
+	espItemEnabled = state
+	scanAndRefreshEspTargets()
+end)
+espItemEntry.getState = function() return espItemEnabled end
+
+local _, espNpcEntry = createToggleSwitch(catEsp, "5. ESP NPC", espNpcEnabled, function(state)
+	espNpcEnabled = state
+	scanAndRefreshEspTargets()
+end)
+espNpcEntry.getState = function() return espNpcEnabled end
+
+local _, espBossEntry = createToggleSwitch(catEsp, "6. ESP boss", espBossEnabled, function(state)
+	espBossEnabled = state
+	scanAndRefreshEspTargets()
+end)
+espBossEntry.getState = function() return espBossEnabled end
+
+-- 7. ESP Eggs + แถบสไลด์ระยะทาง 0 - 800 ม. ด้านล่าง
+local _, espEggsEntry = createToggleSwitch(catEsp, "7. ESP eggs (ไข่)", espEggsEnabled, function(state)
+	espEggsEnabled = state
+	scanAndRefreshEspTargets()
+end)
+espEggsEntry.getState = function() return espEggsEnabled end
+
+local eggsRangeSlider = createSliderControl(catEsp, "ระยะ ESP Eggs (0-800 ม.)", 0, 800, espEggsRangeMeters, function(v)
+	return tostring(v) .. " / 800 ม."
+end, function(newVal)
+	espEggsRangeMeters = sanitizeStatValue(newVal, 0, 800, espEggsRangeMeters)
+	uiSync.eggsRangeInput.Text = tostring(espEggsRangeMeters)
+	if espEggsEnabled then
+		scanAndRefreshEspTargets()
+	end
+end)
+
+local eggsRangeInputBox = createNumberInput(catEsp, "พิมพ์ระยะ Eggs (0-800 ม.)", tostring(espEggsRangeMeters))
+uiSync.eggsRangeInput = eggsRangeInputBox
+eggsRangeInputBox.FocusLost:Connect(function()
+	espEggsRangeMeters = sanitizeStatValue(eggsRangeInputBox.Text, 0, 800, espEggsRangeMeters)
+	eggsRangeInputBox.Text = tostring(espEggsRangeMeters)
+	eggsRangeSlider.setValue(espEggsRangeMeters)
+	scanAndRefreshEspTargets()
+end)
+
+-- 8. ESP ไบโอมทั้งหมด
+local _, espBiomeEntry = createToggleSwitch(catEsp, "8. ESP ไบโอมทั้งหมด", espBiomeEnabled, function(state)
+	espBiomeEnabled = state
+	scanAndRefreshEspTargets()
+end)
+espBiomeEntry.getState = function() return espBiomeEnabled end
+
+-- 9. ESP Colors surrounding the player (ปุ่มเปิด-ปิดด้านบน + แผงปุ่มเลือกสีขนาดใหญ่หนาด้านล่าง)
+local _, espSurroundEntry = createToggleSwitch(catEsp, "9. ESP Colors surrounding the player", espPlayerSurroundEnabled, function(state)
+	espPlayerSurroundEnabled = state
+	updateSelfSurroundEffect()
+end)
+espSurroundEntry.getState = function() return espPlayerSurroundEnabled end
+
+btnOrder += 1
+local colorPaletteCard = Instance.new("Frame")
+colorPaletteCard.Name = "SurroundColorSelectorCard"
+colorPaletteCard.LayoutOrder = btnOrder
+colorPaletteCard.Size = UDim2.new(0, ITEM_WIDTH, 0, 0)
+colorPaletteCard.AutomaticSize = Enum.AutomaticSize.Y
+colorPaletteCard.BackgroundColor3 = COLOR_PANEL_PURPLE
+colorPaletteCard.BackgroundTransparency = uiSettings.Transparent and 0.2 or 0
+colorPaletteCard.Parent = catEsp
+
+local cpCorner = Instance.new("UICorner")
+cpCorner.CornerRadius = UDim.new(0, 8)
+cpCorner.Parent = colorPaletteCard
+
+local cpStroke = Instance.new("UIStroke")
+cpStroke.Color = Color3.fromRGB(155, 105, 250)
+cpStroke.Thickness = 1.4
+cpStroke.Parent = colorPaletteCard
+
+local cpPadding = Instance.new("UIPadding")
+cpPadding.PaddingTop = UDim.new(0, 8)
+cpPadding.PaddingBottom = UDim.new(0, 8)
+cpPadding.PaddingLeft = UDim.new(0, 8)
+cpPadding.PaddingRight = UDim.new(0, 8)
+cpPadding.Parent = colorPaletteCard
+
+local cpLayout = Instance.new("UIListLayout")
+cpLayout.Padding = UDim.new(0, 6)
+cpLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+cpLayout.SortOrder = Enum.SortOrder.LayoutOrder
+cpLayout.Parent = colorPaletteCard
+
+local selectedColorStatusLabel = Instance.new("TextLabel")
+selectedColorStatusLabel.LayoutOrder = 1
+selectedColorStatusLabel.Size = UDim2.new(1, 0, 0, 24)
+selectedColorStatusLabel.BackgroundTransparency = 1
+selectedColorStatusLabel.TextColor3 = COLOR_TEXT_WHITE
+selectedColorStatusLabel.Font = Enum.Font.GothamBold
+selectedColorStatusLabel.TextSize = 12
+selectedColorStatusLabel.Text = "สีที่เลือก: " .. getSurroundColorData(selectedSurroundColorId).name
+selectedColorStatusLabel.Parent = colorPaletteCard
+
+local colorButtonsMap = {}
+
+local function refreshSurroundColorButtons()
+	local currentData = getSurroundColorData(selectedSurroundColorId)
+	selectedColorStatusLabel.Text = "สีรอบตัวที่เลือก: " .. currentData.name
+	for cId, info in pairs(colorButtonsMap) do
+		local isChosen = (cId == selectedSurroundColorId)
+		info.stroke.Thickness = isChosen and 3 or 1.2
+		info.stroke.Color = isChosen and COLOR_STATE_ON or Color3.fromRGB(220, 210, 245)
+		info.button.Text = (isChosen and "✓ " or "") .. "สี" .. info.name
+	end
+end
+
+for idx, cItem in ipairs(PLAYER_SURROUND_COLOR_LIST) do
+	local cBtn = Instance.new("TextButton")
+	cBtn.LayoutOrder = idx + 1
+	cBtn.Size = UDim2.new(1, 0, 0, 38) -- ปุ่มเลือกสีขนาดใหญ่หนา กดง่าย
+	cBtn.BackgroundColor3 = cItem.color
+	cBtn.TextColor3 = COLOR_TEXT_WHITE
+	cBtn.TextStrokeTransparency = 0.25
+	cBtn.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+	cBtn.Font = Enum.Font.GothamBold
+	cBtn.TextSize = 13
+	cBtn.Text = "สี" .. cItem.name
+	cBtn.Parent = colorPaletteCard
+
+	local cCorner = Instance.new("UICorner")
+	cCorner.CornerRadius = UDim.new(0, 7)
+	cCorner.Parent = cBtn
+
+	local cStroke = Instance.new("UIStroke")
+	cStroke.Color = Color3.fromRGB(220, 210, 245)
+	cStroke.Thickness = 1.2
+	cStroke.Parent = cBtn
+
+	colorButtonsMap[cItem.id] = { button = cBtn, stroke = cStroke, name = cItem.name }
+
+	cBtn.Activated:Connect(function()
+		selectedSurroundColorId = cItem.id
+		refreshSurroundColorButtons()
+		updateSelfSurroundEffect()
+	end)
+end
+
+refreshSurroundColorButtons()
+
+-- แถบสไลด์ระยะมองเห็น ESP ทั่วไป
+local espRangeSlider = createSliderControl(catEsp, "สไลด์ระยะ ESP ทั่วไป (เมตร)", 50, 20000, espMaxRange, function(v)
+	return tostring(v) .. " ม."
+end, function(newVal)
+	espMaxRange = sanitizeStatValue(newVal, 50, 20000, espMaxRange)
+	uiSync.espRangeInput.Text = tostring(espMaxRange)
+end)
+
+local espRangeInputBox = createNumberInput(catEsp, "พิมพ์ระยะ ESP (50-20000 ม.)", tostring(espMaxRange))
+uiSync.espRangeInput = espRangeInputBox
+espRangeInputBox.FocusLost:Connect(function()
+	espMaxRange = sanitizeStatValue(espRangeInputBox.Text, 50, 20000, espMaxRange)
+	espRangeInputBox.Text = tostring(espMaxRange)
+	espRangeSlider.setValue(espMaxRange)
+	scanAndRefreshEspTargets()
+end)
+
+task.spawn(function()
+	while true do
+		task.wait(0.6)
+		scanAndRefreshEspTargets()
+	end
+end)
+
+-- ============================================================================
+-- หมวด 11: การตั้งค่า UI
+-- ============================================================================
+local catSettings = createCategory(leftPanel, "11. การตั้งค่า", 990)
+
+local _, transEntry = createToggleSwitch(catSettings, "โหมดความใส UI", uiSettings.Transparent, function(state)
+	uiSettings.Transparent = state
+end)
+transEntry.getState = function() return uiSettings.Transparent end
+
+local _, sizeEntry = createToggleSwitch(catSettings, "โหมดปุ่มใหญ่หนา", uiSettings.LargeButtons, function(state)
+	uiSettings.LargeButtons = state
+end)
+sizeEntry.getState = function() return uiSettings.LargeButtons end
+
+local resetPosBtn = createActionButton(catSettings, "รีเซ็ตตำแหน่งวงกลม")
+local saveCfgBtn = createActionButton(catSettings, "บันทึกการตั้งค่า")
+local resetCfgBtn = createActionButton(catSettings, "คืนค่าตั้งค่าเริ่มต้น")
+
+local function applyUiSettings()
+	leftPanel.BackgroundTransparency = uiSettings.Transparent and 0.42 or 0.08
+	watermarkCircle.BackgroundTransparency = uiSettings.Transparent and 0.32 or 0.08
+	colorPaletteCard.BackgroundTransparency = uiSettings.Transparent and 0.2 or 0
+
+	for _, entry in ipairs(allToggleButtons) do
+		entry.button.Size = UDim2.new(0, ITEM_WIDTH, 0, uiSettings.LargeButtons and 46 or 38)
+		entry.button.BackgroundTransparency = uiSettings.Transparent and 0.22 or 0
+		entry.constraint.MaxTextSize = uiSettings.LargeButtons and 15 or 13
+		paintToggleButton(entry.button, entry.getState(), entry.label)
+	end
+
+	for _, entry in ipairs(allActionButtons) do
+		entry.button.Size = UDim2.new(0, ITEM_WIDTH, 0, uiSettings.LargeButtons and 46 or 38)
+		entry.button.BackgroundTransparency = uiSettings.Transparent and 0.22 or 0
+		entry.button.TextColor3 = COLOR_TEXT_WHITE
+		entry.constraint.MaxTextSize = uiSettings.LargeButtons and 15 or 13
+	end
+
+	for _, entry in ipairs(allInputBoxes) do
+		entry.box.Size = UDim2.new(0, ITEM_WIDTH, 0, uiSettings.LargeButtons and 44 or 36)
+		entry.box.BackgroundTransparency = uiSettings.Transparent and 0.22 or 0
+		entry.box.TextColor3 = COLOR_TEXT_WHITE
+		entry.constraint.MaxTextSize = uiSettings.LargeButtons and 15 or 13
+	end
+
+	for _, row in ipairs(allSliderRows) do
+		row.container.Size = UDim2.new(0, ITEM_WIDTH, 0, uiSettings.LargeButtons and 58 or 50)
+		row.container.BackgroundTransparency = uiSettings.Transparent and 0.22 or 0
+	end
+end
+
+local function collectCurrentSettings()
+	return {
+		Transparent = uiSettings.Transparent,
+		LargeButtons = uiSettings.LargeButtons,
+		CircleX = watermarkCircle.AbsolutePosition.X,
+		CircleY = watermarkCircle.AbsolutePosition.Y,
+		SpeedValue = speedValue,
+		JumpValue = jumpValue,
+		FlySpeedValue = flySpeedValue,
+		FarmDamage = farmDamage,
+		FarmRangeMeters = farmRangeMeters,
+		InfiniteRange = isInfiniteRange,
+		SavedFarmMode = activeFarmMode or "None",
+		AntiAfkEnabled = antiAfkEnabled,
+		AfkHoverEnabled = afkHoverEnabled,
+		EspPlayer = espPlayerEnabled,
+		EspBox3D = espBox3dEnabled,
+		EspDistance = espDistanceEnabled,
+		EspItem = espItemEnabled,
+		EspNpc = espNpcEnabled,
+		EspBoss = espBossEnabled,
+		EspEggs = espEggsEnabled,
+		EspEggsRange = espEggsRangeMeters,
+		EspBiome = espBiomeEnabled,
+		EspMaxRange = espMaxRange,
+		EspSurroundEnabled = espPlayerSurroundEnabled,
+		EspSurroundColor = selectedSurroundColorId,
+	}
+end
+
+local function pushSaveSettings()
+	local payload = collectCurrentSettings()
+	uiSettings.CircleX = payload.CircleX
+	uiSettings.CircleY = payload.CircleY
+	safeFireAdminEvent("SaveSettings", payload)
+end
+
+transEntry.button.Activated:Connect(function()
+	applyUiSettings()
+end)
+
+sizeEntry.button.Activated:Connect(function()
+	applyUiSettings()
+end)
+
+resetPosBtn.Activated:Connect(function()
+	uiSettings.CircleX = 14
+	uiSettings.CircleY = 60
+	watermarkCircle.Position = UDim2.new(0, 14, 0, 60)
+	if panelOpen then
+		leftPanel.Position = UDim2.new(0, 14, 0, 138)
+	end
+end)
+
+saveCfgBtn.Activated:Connect(function()
+	pushSaveSettings()
+	saveCfgBtn.Text = "บันทึกแล้ว ✓"
+	saveCfgBtn.BackgroundColor3 = COLOR_STATE_ON
+	task.delay(1.2, function()
+		saveCfgBtn.Text = "บันทึกการตั้งค่า"
+		saveCfgBtn.BackgroundColor3 = COLOR_PANEL_PURPLE
+	end)
+end)
+
+resetCfgBtn.Activated:Connect(function()
+	uiSettings.Transparent = false
+	uiSettings.LargeButtons = true
+	uiSettings.CircleX = 14
+	uiSettings.CircleY = 60
+
+	speedValue = DEFAULT_SPEED_VALUE
+	jumpValue = DEFAULT_JUMP_VALUE
+	flySpeedValue = DEFAULT_FLY_SPEED
+	farmDamage = DEFAULT_FARM_DAMAGE
+	farmRangeMeters = DEFAULT_FARM_RANGE_METERS
+	isInfiniteRange = false
+	activeFarmMode = nil
+	antiAfkEnabled = true
+
+	espPlayerEnabled = false
+	espBox3dEnabled = false
+	espDistanceEnabled = false
+	espItemEnabled = false
+	espNpcEnabled = false
+	espBossEnabled = false
+	espEggsEnabled = false
+	espEggsRangeMeters = DEFAULT_EGGS_ESP_RANGE
+	espBiomeEnabled = false
+	espMaxRange = DEFAULT_ESP_RANGE
+	espPlayerSurroundEnabled = false
+	selectedSurroundColorId = "Purple"
+	refreshSurroundColorButtons()
+	updateSelfSurroundEffect()
+	clearAllEspVisuals()
+
+	isFast = false
+	isHighJump = false
+	setFlyState(false)
+	setNoclipState(false)
+	isGod = false
+	setupGodMode(getHumanoid())
+	isNight = false
+	Lighting.ClockTime = 14
+	isBright = false
+	Lighting.Brightness = DEFAULT_BRIGHTNESS
+	Lighting.ExposureCompensation = DEFAULT_EXPOSURE
+	isInvisible = false
+	applyInvisibleVisuals(false)
+	setAfkHover(false)
+	applyMovementStats(getHumanoid())
+
+	speedSlider.setValue(speedValue)
+	jumpSlider.setValue(jumpValue)
+	flySlider.setValue(flySpeedValue)
+	damageSlider.setValue(farmDamage)
+	rangeSlider.setValue(farmRangeMeters)
+	eggsRangeSlider.setValue(espEggsRangeMeters)
+	espRangeSlider.setValue(espMaxRange)
+
+	speedInputBox.Text = tostring(speedValue)
+	jumpInputBox.Text = tostring(jumpValue)
+	flyInputBox.Text = tostring(flySpeedValue)
+	damageInputBox.Text = tostring(farmDamage)
+	rangeInputBox.Text = tostring(farmRangeMeters)
+	eggsRangeInputBox.Text = tostring(espEggsRangeMeters)
+	espRangeInputBox.Text = tostring(espMaxRange)
+
+	watermarkCircle.Position = UDim2.new(0, 14, 0, 60)
+	if panelOpen then
+		leftPanel.Position = UDim2.new(0, 14, 0, 138)
+	end
+
+	applyUiSettings()
+	pushSaveSettings()
+
+	resetCfgBtn.Text = "คืนค่าแล้ว ✓"
+	resetCfgBtn.BackgroundColor3 = COLOR_STATE_ON
+	task.delay(1.2, function()
+		resetCfgBtn.Text = "คืนค่าตั้งค่าเริ่มต้น"
+		resetCfgBtn.BackgroundColor3 = COLOR_PANEL_PURPLE
+	end)
+end)
+
+player.CharacterAdded:Connect(function()
+	clearFlyObjects()
+	clearAfkHoverObjects()
+	table.clear(originalCollideState)
+	table.clear(originalTransparencyState)
+end)
+
+local function onCharacterReady(char)
+	clearFlyObjects()
+	clearAfkHoverObjects()
+	table.clear(originalCollideState)
+	table.clear(originalTransparencyState)
+
+	local hrp = char:WaitForChild("HumanoidRootPart")
+	local hum = char:WaitForChild("Humanoid")
+	if not spawnCFrame then
+		spawnCFrame = hrp.CFrame
+	end
+	applyMovementStats(hum)
+
+	if isFlying then
+		setFlyState(true)
+	end
+	if isGod then
+		setupGodMode(hum)
+		safeFireAdminEvent("SetGodMode", true)
+	end
+	if isInvisible then
+		applyInvisibleVisuals(true)
+		safeFireAdminEvent("SetInvisible", true)
+	end
+	if afkHoverEnabled then
+		setAfkHover(true)
+	end
+	updateSelfSurroundEffect()
+end
+
+if player.Character then
+	task.spawn(onCharacterReady, player.Character)
+end
+player.CharacterAdded:Connect(onCharacterReady)
+
+-- สร้างปุ่มวาร์ปไบโอมทั้งหมดอัตโนมัติเมื่อเริ่มสคริปต์
+rebuildBiomeWarpButtons()
+applyUiSettings()
+
+RunService.RenderStepped:Connect(function()
+	local hum = getHumanoid()
+	local cam = workspace.CurrentCamera
+
+	if isFlying and bodyVelocity and hum then
+		if hum.MoveDirection.Magnitude > 0 and cam then
+			local moveVec = cam.CFrame:VectorToWorldSpace(hum.MoveDirection)
+			if moveVec.Magnitude > 0.01 then
+				bodyVelocity.Velocity = moveVec.Unit * flySpeedValue
+			else
+				bodyVelocity.Velocity = Vector3.zero
+			end
+		else
+			bodyVelocity.Velocity = Vector3.zero
+		end
+	end
+end)
+
+RunService.Stepped:Connect(function()
+	if isNoclip and player.Character then
+		for _, part in ipairs(player.Character:GetDescendants()) do
+			if part:IsA("BasePart") then
+				if originalCollideState[part] == nil then
+					originalCollideState[part] = part.CanCollide
+				end
+				part.CanCollide = false
+			end
+		end
+	end
+end)
