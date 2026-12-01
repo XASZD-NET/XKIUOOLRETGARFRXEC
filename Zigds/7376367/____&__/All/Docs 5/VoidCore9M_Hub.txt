@@ -1,0 +1,1456 @@
+--[[
+============================================================================
+  VOID CORE 9M HUB  |  GUI ดำม่วง 7 หมวดหมู่  (Roblox Lua)
+============================================================================
+  วิธีติดตั้ง (ใช้ในแมพของคุณเอง):
+    1) เปิดแมพใน Roblox Studio
+    2) Explorer > StarterPlayer > StarterPlayerScripts > กด + > LocalScript
+    3) ลบโค้ดเดิม แล้วคัดลอกไฟล์นี้ทั้งหมดไปวาง
+    4) แก้ MapName ด้านล่างให้ตรงกับชื่อ Model/Folder แมพใน Workspace
+    5) กด Play
+
+  ปุ่มลัด: RightShift = เปิด/ปิดหน้าต่าง   |   คลิกวงกลมลายน้ำ = เปิด/ปิด
+
+  หมายเหตุสำคัญ:
+    - ความลึกแกนกลางถูกจำกัดไม่ให้ต่ำกว่า Workspace.FallenPartsDestroyHeight
+      (ค่าปกติ -500) ถ้าต้องการลึกกว่านี้ ให้แก้ค่านั้นใน Properties ของ Workspace
+    - คะแนนประสิทธิภาพ (สูงสุด 9,000,000) เป็นคะแนนแสดงผลที่คำนวณจาก FPS
+============================================================================
+]]
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local Workspace = game:GetService("Workspace")
+local Lighting = game:GetService("Lighting")
+
+local LocalPlayer = Players.LocalPlayer
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+
+-- ============================================================================
+-- 1) ตั้งค่า (แก้ตรงนี้)
+-- ============================================================================
+local Config = {
+    MapName = "MainMap",              -- << ใส่ชื่อแมพของคุณตรงนี้
+    ScriptTitle = "VOID CORE 9M",
+    WatermarkText = "9M\nCORE",
+    MaxPerf = 9000000,                -- เพดานคะแนนประสิทธิภาพ
+
+    -- ใครใช้เมนูนี้ได้ (กันผู้เล่นทั่วไปในแมพที่เผยแพร่แล้ว)
+    OwnerOnly = true,                 -- true = เฉพาะเจ้าของแมพ / ใน Studio / รายชื่อด้านล่าง
+    AllowedUserIds = {},              -- เช่น {12345678, 87654321} (แมพของกลุ่มต้องใส่ตรงนี้)
+}
+
+if Config.OwnerOnly then
+    local allowed = RunService:IsStudio() or LocalPlayer.UserId == game.CreatorId
+    for _, id in ipairs(Config.AllowedUserIds) do
+        if id == LocalPlayer.UserId then allowed = true end
+    end
+    if not allowed then return end
+end
+
+-- ============================================================================
+-- 2) สถานะการทำงาน
+-- ============================================================================
+local DEFAULTS = {
+    -- แมพ & แกนกลาง
+    DrillMode = "ลงตรง",
+    DrillDepth = 150,                 -- ลึกใต้พื้นแมพ (studs)
+    DrillSpeed = 120,                 -- studs ต่อวินาที
+    -- ผู้เล่น
+    Noclip = false,
+    SpeedOn = false,
+    SpeedValue = 48,
+    JumpOn = false,
+    JumpValue = 90,
+    InfiniteJump = false,
+    -- ประสิทธิภาพ
+    PerfBar = true,
+    LowGraphics = false,
+    TargetFps = "60",
+    -- กล้อง & แสง
+    FullBright = false,
+    Brightness = 3,
+    ZoomOn = false,
+    ZoomValue = 400,
+    FovOn = false,
+    FovValue = 90,
+    -- อัตโนมัติ
+    AutoDrillRespawn = false,
+    AutoBrightDeep = false,
+    -- เครื่องมือ
+    ShowMarker = true,
+    MarkerColor = "ม่วงนีออน",
+    ShowCoords = false,
+    -- หน้าต่าง
+    UiScale = 100,
+    WatermarkSize = 68,
+    Accent = "ม่วงสด",
+}
+
+local State = {}
+for k, v in pairs(DEFAULTS) do State[k] = v end
+
+local connections = {}      -- เก็บ connection ทั้งหมดไว้ยกเลิกตอนปิดสคริปต์
+local refreshers = {}       -- ฟังก์ชันอัปเดตหน้าตาคอนโทรลของหน้าที่เปิดอยู่
+local alive = true
+
+local function connect(signal, fn)
+    local c = signal:Connect(fn)
+    table.insert(connections, c)
+    return c
+end
+
+local function refreshControls()
+    for _, fn in ipairs(refreshers) do fn() end
+end
+
+-- ============================================================================
+-- 3) GUI พื้นฐาน
+-- ============================================================================
+local GUI_NAME = "VoidCore9M_Hub"
+local old = PlayerGui:FindFirstChild(GUI_NAME)
+if old then old:Destroy() end
+
+local Palette = {
+    Bg = Color3.fromRGB(12, 8, 20),
+    Panel = Color3.fromRGB(21, 14, 35),
+    Card = Color3.fromRGB(32, 21, 53),
+    Input = Color3.fromRGB(15, 10, 26),
+    Off = Color3.fromRGB(58, 44, 84),
+    Deep = Color3.fromRGB(68, 24, 120),
+    Text = Color3.fromRGB(245, 238, 255),
+    Dim = Color3.fromRGB(176, 158, 212),
+    Good = Color3.fromRGB(120, 255, 185),
+    Warn = Color3.fromRGB(255, 196, 90),
+    Stroke = Color3.fromRGB(112, 56, 190),
+}
+
+local Accents = {
+    ["ม่วงสด"] = { main = Color3.fromRGB(138, 43, 226), bright = Color3.fromRGB(186, 102, 255) },
+    ["ม่วงชมพู"] = { main = Color3.fromRGB(170, 40, 180), bright = Color3.fromRGB(240, 110, 245) },
+    ["ม่วงคราม"] = { main = Color3.fromRGB(90, 55, 215), bright = Color3.fromRGB(140, 120, 255) },
+}
+
+local function accent() return Accents[State.Accent] end
+
+local function make(className, props, parent)
+    local obj = Instance.new(className)
+    for k, v in pairs(props) do obj[k] = v end
+    obj.Parent = parent
+    return obj
+end
+
+local function corner(obj, radius)
+    return make("UICorner", { CornerRadius = radius or UDim.new(0, 8) }, obj)
+end
+
+local function stroke(obj, color, thickness)
+    return make("UIStroke", {
+        Color = color or Palette.Stroke,
+        Thickness = thickness or 1,
+        ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+    }, obj)
+end
+
+local function label(parent, props)
+    local base = {
+        BackgroundTransparency = 1,
+        TextColor3 = Palette.Text,
+        Font = Enum.Font.GothamBold,
+        TextSize = 12,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+    }
+    for k, v in pairs(props) do base[k] = v end
+    return make("TextLabel", base, parent)
+end
+
+local function button(parent, props)
+    local base = {
+        BackgroundColor3 = accent().main,
+        BorderSizePixel = 0,
+        TextColor3 = Palette.Text,
+        Font = Enum.Font.GothamBold,
+        TextSize = 11,
+        AutoButtonColor = true,
+    }
+    for k, v in pairs(props) do base[k] = v end
+    local b = make("TextButton", base, parent)
+    corner(b, UDim.new(0, 7))
+    return b
+end
+
+local ScreenGui = make("ScreenGui", {
+    Name = GUI_NAME,
+    ResetOnSpawn = false,
+    IgnoreGuiInset = true,
+    DisplayOrder = 50,
+    ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+}, PlayerGui)
+
+-- ---------- หน้าต่างหลัก ----------
+local WIDTH, HEIGHT = 660, 430
+
+local Main = make("Frame", {
+    Name = "Main",
+    Size = UDim2.new(0, WIDTH, 0, HEIGHT),
+    Position = UDim2.new(0, 108, 0, 64),
+    BackgroundColor3 = Palette.Bg,
+    BorderSizePixel = 0,
+    Active = true,
+}, ScreenGui)
+corner(Main, UDim.new(0, 14))
+local MainStroke = stroke(Main, accent().main, 1.8)
+local MainScale = make("UIScale", { Scale = 1 }, Main)
+
+local TopBar = make("Frame", {
+    Name = "TopBar",
+    Size = UDim2.new(1, 0, 0, 44),
+    BackgroundColor3 = Palette.Panel,
+    BorderSizePixel = 0,
+    Active = true,
+}, Main)
+corner(TopBar, UDim.new(0, 14))
+
+local Title = label(TopBar, {
+    Size = UDim2.new(1, -240, 1, 0),
+    Position = UDim2.new(0, 16, 0, 0),
+    TextSize = 13,
+    Text = "",
+})
+
+local TopPerf = label(TopBar, {
+    Size = UDim2.new(0, 170, 1, 0),
+    Position = UDim2.new(1, -222, 0, 0),
+    Font = Enum.Font.Code,
+    TextColor3 = accent().bright,
+    TextXAlignment = Enum.TextXAlignment.Right,
+    Text = "",
+})
+
+local CloseBtn = button(TopBar, {
+    Size = UDim2.new(0, 30, 0, 28),
+    Position = UDim2.new(1, -40, 0, 8),
+    BackgroundColor3 = Palette.Deep,
+    Text = "—",
+})
+
+local Sidebar = make("ScrollingFrame", {
+    Name = "Sidebar",
+    Size = UDim2.new(0, 190, 1, -90),
+    Position = UDim2.new(0, 12, 0, 52),
+    BackgroundColor3 = Palette.Panel,
+    BorderSizePixel = 0,
+    ScrollBarThickness = 3,
+    CanvasSize = UDim2.new(0, 0, 0, 0),
+    AutomaticCanvasSize = Enum.AutomaticSize.Y,
+}, Main)
+corner(Sidebar, UDim.new(0, 10))
+
+local Content = make("ScrollingFrame", {
+    Name = "Content",
+    Size = UDim2.new(1, -222, 1, -90),
+    Position = UDim2.new(0, 210, 0, 52),
+    BackgroundColor3 = Palette.Panel,
+    BorderSizePixel = 0,
+    ScrollBarThickness = 5,
+    ScrollBarImageColor3 = accent().bright,
+    CanvasSize = UDim2.new(0, 0, 0, 0),
+    AutomaticCanvasSize = Enum.AutomaticSize.Y,
+    ScrollingDirection = Enum.ScrollingDirection.Y,
+}, Main)
+corner(Content, UDim.new(0, 10))
+
+for _, holder in ipairs({ Sidebar, Content }) do
+    make("UIListLayout", { Padding = UDim.new(0, 7), SortOrder = Enum.SortOrder.LayoutOrder }, holder)
+    make("UIPadding", {
+        PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8),
+        PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 10),
+    }, holder)
+end
+
+local StatusBar = label(Main, {
+    Size = UDim2.new(1, -24, 0, 26),
+    Position = UDim2.new(0, 12, 1, -33),
+    BackgroundColor3 = Palette.Panel,
+    BackgroundTransparency = 0,
+    Font = Enum.Font.GothamMedium,
+    TextSize = 11,
+    Text = "",
+})
+corner(StatusBar)
+make("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }, StatusBar)
+
+local function setStatus(msg, color)
+    StatusBar.Text = "สถานะ: " .. tostring(msg)
+    StatusBar.TextColor3 = color or Palette.Good
+end
+
+local function refreshTitle()
+    Title.Text = Config.ScriptTitle .. " | แมพ: " .. Config.MapName
+end
+
+-- ---------- วงกลมลายน้ำ (ซ้ายบนเล็กน้อย) ----------
+local WATERMARK_HOME = UDim2.new(0, 22, 0, 64)
+
+local Watermark = make("TextButton", {
+    Name = "Watermark",
+    Size = UDim2.new(0, State.WatermarkSize, 0, State.WatermarkSize),
+    Position = WATERMARK_HOME,
+    BackgroundColor3 = Color3.fromRGB(255, 255, 255),
+    BorderSizePixel = 0,
+    Text = "",
+    AutoButtonColor = false,
+    ZIndex = 20,
+}, ScreenGui)
+corner(Watermark, UDim.new(1, 0))
+local WatermarkStroke = stroke(Watermark, accent().bright, 2.5)
+make("UIGradient", {
+    Rotation = 45,
+    Color = ColorSequence.new(Color3.fromRGB(92, 32, 160), Color3.fromRGB(14, 9, 24)),
+}, Watermark)
+local WatermarkLabel = label(Watermark, {
+    Size = UDim2.new(1, -8, 1, -8),
+    Position = UDim2.new(0, 4, 0, 4),
+    Text = Config.WatermarkText,
+    TextXAlignment = Enum.TextXAlignment.Center,
+    TextWrapped = true,
+    ZIndex = 21,
+})
+
+-- ---------- แถบประสิทธิภาพ 9M ใต้ลายน้ำ ----------
+local PerfHud = make("Frame", {
+    Name = "PerfHud",
+    Size = UDim2.new(0, 86, 0, 40),
+    Position = UDim2.new(0, 13, 0, 156),
+    BackgroundColor3 = Palette.Bg,
+    BorderSizePixel = 0,
+    Active = true,
+    ZIndex = 19,
+}, ScreenGui)
+corner(PerfHud)
+local PerfStroke = stroke(PerfHud, accent().main, 1)
+local PerfText = label(PerfHud, {
+    Size = UDim2.new(1, -8, 0, 20),
+    Position = UDim2.new(0, 4, 0, 3),
+    Font = Enum.Font.Code,
+    TextSize = 11,
+    TextXAlignment = Enum.TextXAlignment.Center,
+    Text = "0",
+})
+local PerfTrack = make("Frame", {
+    Size = UDim2.new(1, -12, 0, 8),
+    Position = UDim2.new(0, 6, 0, 26),
+    BackgroundColor3 = Palette.Off,
+    BorderSizePixel = 0,
+}, PerfHud)
+corner(PerfTrack, UDim.new(1, 0))
+local PerfFill = make("Frame", {
+    Size = UDim2.new(0, 0, 1, 0),
+    BackgroundColor3 = accent().bright,
+    BorderSizePixel = 0,
+}, PerfTrack)
+corner(PerfFill, UDim.new(1, 0))
+
+local CoordLabel = label(ScreenGui, {
+    Size = UDim2.new(0, 280, 0, 24),
+    Position = UDim2.new(0.5, -140, 1, -130),
+    BackgroundColor3 = Palette.Bg,
+    BackgroundTransparency = 0.25,
+    Font = Enum.Font.Code,
+    TextXAlignment = Enum.TextXAlignment.Center,
+    Visible = false,
+    Text = "",
+})
+corner(CoordLabel)
+
+-- ============================================================================
+-- 4) ระบบลาก (เมาส์ + มือถือ)
+-- ============================================================================
+local function isPress(input)
+    return input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch
+end
+
+local activeDrag = nil   -- { input, move, finish }
+
+connect(UserInputService.InputChanged, function(input)
+    if not activeDrag then return end
+    local mouseMove = input.UserInputType == Enum.UserInputType.MouseMovement
+        and activeDrag.input.UserInputType == Enum.UserInputType.MouseButton1
+    if mouseMove or input == activeDrag.input then
+        activeDrag.move(input.Position)
+    end
+end)
+
+connect(UserInputService.InputEnded, function(input)
+    if not activeDrag then return end
+    local mouseUp = input.UserInputType == Enum.UserInputType.MouseButton1
+        and activeDrag.input.UserInputType == Enum.UserInputType.MouseButton1
+    if mouseUp or input == activeDrag.input then
+        local finish = activeDrag.finish
+        local after = activeDrag.after
+        activeDrag = nil
+        if finish then finish() end
+        if after then after() end
+    end
+end)
+
+local function makeDraggable(handle, target, onClick)
+    connect(handle.InputBegan, function(input)
+        if not isPress(input) then return end
+        local startInput = input.Position
+        local startPos = target.Position
+        local moved = false
+        activeDrag = {
+            input = input,
+            move = function(pos)
+                local dx, dy = pos.X - startInput.X, pos.Y - startInput.Y
+                if math.abs(dx) + math.abs(dy) > 6 then moved = true end
+                if not moved then return end
+                local view = ScreenGui.AbsoluteSize
+                local x = startPos.X.Scale * view.X + startPos.X.Offset + dx
+                local y = startPos.Y.Scale * view.Y + startPos.Y.Offset + dy
+                x = math.clamp(x, 0, math.max(view.X - 50, 0))
+                y = math.clamp(y, 0, math.max(view.Y - 40, 0))
+                target.Position = UDim2.new(0, x, 0, y)
+            end,
+            finish = function()
+                if not moved and onClick then onClick() end
+            end,
+        }
+    end)
+end
+
+local function setWindowVisible(visible)
+    Main.Visible = visible
+    setStatus(visible and "เปิดหน้าต่างแล้ว" or "ซ่อนหน้าต่างแล้ว", accent().bright)
+end
+
+makeDraggable(Watermark, Watermark, function() setWindowVisible(not Main.Visible) end)
+makeDraggable(TopBar, Main)
+makeDraggable(PerfHud, PerfHud)
+connect(CloseBtn.MouseButton1Click, function() setWindowVisible(false) end)
+
+local function fitToScreen()
+    local view = ScreenGui.AbsoluteSize
+    if view.X <= 0 or view.Y <= 0 then return end
+    local fit = math.min(1, (view.X - 120) / WIDTH, (view.Y - 76) / HEIGHT)
+    MainScale.Scale = math.max(0.4, fit * State.UiScale / 100)
+end
+connect(ScreenGui:GetPropertyChangedSignal("AbsoluteSize"), fitToScreen)
+
+-- ============================================================================
+-- 5) ตัวละคร / แมพ
+-- ============================================================================
+local function getParts()
+    local char = LocalPlayer.Character
+    if not char then return nil end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    local root = char:FindFirstChild("HumanoidRootPart")
+    if not hum or not root or hum.Health <= 0 then return nil end
+    return char, hum, root
+end
+
+local function findMap()
+    if Config.MapName == "Workspace" then return Workspace end
+    local found = Workspace:FindFirstChild(Config.MapName)
+        or Workspace:FindFirstChild(Config.MapName, true)
+    if found and (found:IsA("Model") or found:IsA("Folder") or found:IsA("BasePart")) then
+        return found
+    end
+    return nil
+end
+
+local function requireMap()
+    local map = findMap()
+    if not map then
+        setStatus("ไม่พบแมพ [" .. Config.MapName .. "] ใน Workspace - พิมพ์ชื่อให้ตรง (ตัวเล็ก/ใหญ่มีผล)", Palette.Warn)
+    end
+    return map
+end
+
+-- คืนค่า: จุดกึ่งกลาง, ขนาด, จำนวนชิ้นส่วน (รองรับชิ้นส่วนที่หมุนอยู่)
+local function getBounds(map)
+    local list = map:GetDescendants()
+    if map:IsA("BasePart") then table.insert(list, map) end
+    local minX, minY, minZ = math.huge, math.huge, math.huge
+    local maxX, maxY, maxZ = -math.huge, -math.huge, -math.huge
+    local count = 0
+    local character = LocalPlayer.Character
+    for _, p in ipairs(list) do
+        if p:IsA("BasePart") and not p:IsA("Terrain")
+            and not (character and p:IsDescendantOf(character))
+            and p:GetAttribute("VoidCoreVisual") ~= true then
+            local cf, s = p.CFrame, p.Size
+            local r, u, l = cf.RightVector, cf.UpVector, cf.LookVector
+            local hx = (math.abs(r.X) * s.X + math.abs(u.X) * s.Y + math.abs(l.X) * s.Z) / 2
+            local hy = (math.abs(r.Y) * s.X + math.abs(u.Y) * s.Y + math.abs(l.Y) * s.Z) / 2
+            local hz = (math.abs(r.Z) * s.X + math.abs(u.Z) * s.Y + math.abs(l.Z) * s.Z) / 2
+            local c = p.Position
+            minX, maxX = math.min(minX, c.X - hx), math.max(maxX, c.X + hx)
+            minY, maxY = math.min(minY, c.Y - hy), math.max(maxY, c.Y + hy)
+            minZ, maxZ = math.min(minZ, c.Z - hz), math.max(maxZ, c.Z + hz)
+            count = count + 1
+        end
+    end
+    if count == 0 then return nil end
+    return Vector3.new((minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2),
+        Vector3.new(maxX - minX, maxY - minY, maxZ - minZ),
+        count
+end
+
+-- ตำแหน่งแกนกลาง (พื้นห้องแกนกลาง) ใต้กึ่งกลางแมพ
+local function computeCore()
+    local map = requireMap()
+    if not map then return nil end
+    local center, size = getBounds(map)
+    if not center then
+        setStatus("แมพ [" .. Config.MapName .. "] ยังไม่มีชิ้นส่วน (Part) ให้คำนวณ", Palette.Warn)
+        return nil
+    end
+    local bottom = center.Y - size.Y / 2
+    local wanted = bottom - State.DrillDepth
+    local ok, killY = pcall(function() return Workspace.FallenPartsDestroyHeight end)
+    if not ok then killY = -500 end
+    local lowest = killY + 60
+    if lowest ~= lowest then lowest = -100000 end -- กันค่า NaN
+    local y = math.max(wanted, lowest)
+    return Vector3.new(center.X, y, center.Z), (y > wanted), bottom
+end
+
+-- ============================================================================
+-- 6) ระบบเจาะไปแกนกลาง
+-- ============================================================================
+local STAND = 6              -- ความสูงของตัวละครเหนือพื้นห้องแกนกลาง
+local drilling = false
+local drillPos, drillPath = nil, nil
+local returnCFrame = nil
+local visuals = nil
+local noclipOriginal = {}
+local brightFromDepth = false
+
+local function clearVisuals()
+    if visuals then visuals:Destroy() end
+    visuals = nil
+end
+
+local function visualPart(props)
+    props.Anchored = true
+    props.CanTouch = false
+    props.CanQuery = false
+    local p = make("Part", props, visuals)
+    p:SetAttribute("VoidCoreVisual", true)
+    return p
+end
+
+local function markerColor()
+    if State.MarkerColor == "ม่วงเข้ม" then return Color3.fromRGB(95, 30, 175) end
+    if State.MarkerColor == "ชมพูนีออน" then return Color3.fromRGB(255, 95, 230) end
+    return Color3.fromRGB(180, 80, 255)
+end
+
+local function buildVisuals(core, fromY)
+    clearVisuals()
+    visuals = make("Folder", { Name = "CoreVisuals_" .. Config.MapName }, Workspace)
+    -- พื้นรองรับ (สร้างฝั่งผู้เล่น จำเป็นเพื่อไม่ให้ตกลงไป)
+    visualPart({
+        Name = "CoreFloor",
+        Size = Vector3.new(60, 2, 60),
+        Position = core - Vector3.new(0, 1, 0),
+        Material = Enum.Material.Slate,
+        Color = Color3.fromRGB(30, 18, 52),
+        CanCollide = true,
+    })
+    if not State.ShowMarker then return end
+    local orb = visualPart({
+        Name = "WorldCore",
+        Shape = Enum.PartType.Ball,
+        Size = Vector3.new(12, 12, 12),
+        Position = core + Vector3.new(0, 10, -20),
+        Material = Enum.Material.Neon,
+        Color = markerColor(),
+        CanCollide = false,
+    })
+    make("PointLight", { Range = 60, Brightness = 3, Color = markerColor() }, orb)
+    local height = (fromY or core.Y) - core.Y
+    if height > 20 then
+        visualPart({
+            Name = "DrillBeam",
+            Size = Vector3.new(2, height, 2),
+            Position = core + Vector3.new(0, height / 2 + 10, -20),
+            Material = Enum.Material.Neon,
+            Color = markerColor(),
+            Transparency = 0.5,
+            CanCollide = false,
+        })
+    end
+end
+
+local function zeroVelocity(root)
+    root.AssemblyLinearVelocity = Vector3.zero
+    root.AssemblyAngularVelocity = Vector3.zero
+end
+
+local function moveTo(char, root, pos)
+    local rotation = root.CFrame - root.CFrame.Position
+    char:PivotTo(CFrame.new(pos) * rotation)
+    zeroVelocity(root)
+end
+
+local function saveReturnPoint(root)
+    if not returnCFrame then returnCFrame = root.CFrame end
+end
+
+local function stopDrill(message)
+    if not drilling then return end
+    drilling = false
+    drillPos, drillPath = nil, nil
+    refreshControls()
+    if message then setStatus(message, Palette.Warn) end
+end
+
+local function arrive(core)
+    drilling = false
+    drillPos, drillPath = nil, nil
+    refreshControls()
+    setStatus(string.format("ถึงแกนกลางของโลกในแมพ [%s] แล้ว (Y=%.0f)", Config.MapName, core.Y), Palette.Good)
+end
+
+local function warpToCore()
+    local char, hum, root = getParts()
+    if not char then setStatus("ตัวละครยังไม่พร้อม", Palette.Warn) return false end
+    local core, clamped = computeCore()
+    if not core then return false end
+    stopDrill()
+    saveReturnPoint(root)
+    buildVisuals(core, root.Position.Y)
+    hum.Sit = false
+    moveTo(char, root, core + Vector3.new(0, STAND, 0))
+    arrive(core)
+    if clamped then
+        setStatus(string.format("วาปแล้ว (จำกัดความลึกที่ Y=%.0f ตาม FallenPartsDestroyHeight)", core.Y), Palette.Warn)
+    end
+    return true
+end
+
+local function startDrill()
+    if State.DrillMode == "วาปทันที" then return warpToCore() end
+    if drilling then return true end
+    local char, hum, root = getParts()
+    if not char then setStatus("ตัวละครยังไม่พร้อม", Palette.Warn) return false end
+    local core, clamped = computeCore()
+    if not core then return false end
+
+    saveReturnPoint(root)
+    buildVisuals(core, root.Position.Y)
+    hum.Sit = false
+
+    local goal = core + Vector3.new(0, STAND, 0)
+    local path = {}
+    if State.DrillMode == "ลงตรง" then
+        -- ไปเหนือจุดกึ่งกลางก่อน แล้วเจาะลงแนวดิ่ง
+        table.insert(path, Vector3.new(goal.X, root.Position.Y, goal.Z))
+    end
+    table.insert(path, goal)
+
+    drilling, drillPos, drillPath = true, root.Position, path
+    local note = clamped and " (จำกัดความลึกตาม FallenPartsDestroyHeight)" or ""
+    setStatus("กำลังเจาะไปแกนกลางแมพ [" .. Config.MapName .. "]..." .. note, accent().bright)
+    return true
+end
+
+local function returnToSurface()
+    local char, _, root = getParts()
+    if not char then setStatus("ตัวละครยังไม่พร้อม", Palette.Warn) return end
+    if not returnCFrame then setStatus("ยังไม่มีจุดกลับ (ต้องเจาะหรือวาปก่อน)", Palette.Warn) return end
+    stopDrill()
+    char:PivotTo(returnCFrame)
+    zeroVelocity(root)
+    returnCFrame = nil
+    clearVisuals()
+    refreshControls()
+    setStatus("กลับขึ้นสู่จุดเดิมในแมพ [" .. Config.MapName .. "] แล้ว", Palette.Good)
+end
+
+-- ============================================================================
+-- 7) เอฟเฟกต์ผู้เล่น / กล้อง / แสง (จำค่าเดิมและคืนค่าเมื่อปิด)
+-- ============================================================================
+local saved = {}
+
+local function override(key, obj, prop, value)
+    if not saved[key] then saved[key] = { obj = obj, prop = prop, value = obj[prop] } end
+    if obj[prop] ~= value then obj[prop] = value end
+end
+
+local function restore(key)
+    local s = saved[key]
+    if s then
+        s.obj[s.prop] = s.value
+        saved[key] = nil
+    end
+end
+
+local function applyHumanoid()
+    local _, hum = getParts()
+    if not hum then return end
+    if State.SpeedOn then override("speed", hum, "WalkSpeed", State.SpeedValue) else restore("speed") end
+    if State.JumpOn then
+        override("useJumpPower", hum, "UseJumpPower", true)
+        override("jump", hum, "JumpPower", State.JumpValue)
+    else
+        restore("jump")
+        restore("useJumpPower")
+    end
+end
+
+local function restoreCollisions()
+    for part, value in pairs(noclipOriginal) do
+        part.CanCollide = value
+    end
+    noclipOriginal = {}
+end
+
+local function applyLighting()
+    if State.FullBright or brightFromDepth then
+        override("bright", Lighting, "Brightness", State.Brightness)
+        override("clock", Lighting, "ClockTime", 14)
+        override("ambient", Lighting, "Ambient", Color3.fromRGB(190, 175, 220))
+        override("outdoor", Lighting, "OutdoorAmbient", Color3.fromRGB(190, 175, 220))
+        override("fog", Lighting, "FogEnd", 100000)
+    else
+        for _, key in ipairs({ "bright", "clock", "ambient", "outdoor", "fog" }) do restore(key) end
+    end
+end
+
+local disabledEffects = {}
+
+local function applyLowGraphics()
+    if State.LowGraphics then
+        override("shadows", Lighting, "GlobalShadows", false)
+        local count = 0
+        local map = findMap() or Workspace
+        for _, d in ipairs(map:GetDescendants()) do
+            if (d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Smoke") or d:IsA("Fire")) and d.Enabled then
+                d.Enabled = false
+                disabledEffects[d] = true
+                count = count + 1
+            end
+        end
+        setStatus("โหมดลดกราฟิกแมพ [" .. Config.MapName .. "]: ปิดเงาและเอฟเฟกต์ " .. count .. " รายการ")
+    else
+        restore("shadows")
+        for d in pairs(disabledEffects) do d.Enabled = true end
+        disabledEffects = {}
+        setStatus("คืนค่ากราฟิกแล้ว")
+    end
+end
+
+local function applyCamera()
+    if State.ZoomOn then
+        override("zoom", LocalPlayer, "CameraMaxZoomDistance", State.ZoomValue)
+    else
+        restore("zoom")
+    end
+    local cam = Workspace.CurrentCamera
+    if State.FovOn and cam then
+        override("fov", cam, "FieldOfView", State.FovValue)
+    else
+        restore("fov")
+    end
+end
+
+-- ============================================================================
+-- 8) คอนโทรล: Toggle / Slider / Tab / Textbox / ปุ่ม
+-- ============================================================================
+local order = 0
+
+local function card(height)
+    order = order + 1
+    local c = make("Frame", {
+        Size = UDim2.new(1, 0, 0, height),
+        BackgroundColor3 = Palette.Card,
+        BorderSizePixel = 0,
+        LayoutOrder = order,
+    }, Content)
+    corner(c, UDim.new(0, 9))
+    stroke(c)
+    return c
+end
+
+local function heading(c, title, rightSpace)
+    return label(c, {
+        Size = UDim2.new(1, -(rightSpace or 12) - 12, 0, 22),
+        Position = UDim2.new(0, 12, 0, 6),
+        Text = title,
+    })
+end
+
+local function subText(c, text, rightSpace)
+    return label(c, {
+        Size = UDim2.new(1, -(rightSpace or 12) - 12, 0, 20),
+        Position = UDim2.new(0, 12, 0, 30),
+        Text = text,
+        Font = Enum.Font.Gotham,
+        TextSize = 10,
+        TextColor3 = Palette.Dim,
+    })
+end
+
+local function addToggle(title, desc, get, set)
+    local c = card(58)
+    heading(c, title, 80)
+    subText(c, desc, 80)
+    local track = make("TextButton", {
+        Size = UDim2.new(0, 54, 0, 28),
+        Position = UDim2.new(1, -66, 0.5, -14),
+        BorderSizePixel = 0,
+        Text = "",
+        AutoButtonColor = false,
+    }, c)
+    corner(track, UDim.new(1, 0))
+    local knob = make("Frame", {
+        Size = UDim2.new(0, 22, 0, 22),
+        BackgroundColor3 = Palette.Text,
+        BorderSizePixel = 0,
+    }, track)
+    corner(knob, UDim.new(1, 0))
+
+    local function sync(animate)
+        local on = get()
+        local color = on and accent().bright or Palette.Off
+        local pos = on and UDim2.new(1, -25, 0.5, -11) or UDim2.new(0, 3, 0.5, -11)
+        if animate then
+            TweenService:Create(track, TweenInfo.new(0.18), { BackgroundColor3 = color }):Play()
+            TweenService:Create(knob, TweenInfo.new(0.18), { Position = pos }):Play()
+        else
+            track.BackgroundColor3 = color
+            knob.Position = pos
+        end
+    end
+    sync(false)
+    table.insert(refreshers, function() sync(true) end)
+
+    track.MouseButton1Click:Connect(function()
+        set(not get())
+        refreshControls()
+    end)
+end
+
+local function addSlider(title, minV, maxV, step, get, set, suffix)
+    local c = card(66)
+    heading(c, title, 110)
+    local valueLabel = label(c, {
+        Size = UDim2.new(0, 100, 0, 22),
+        Position = UDim2.new(1, -112, 0, 6),
+        Font = Enum.Font.Code,
+        TextColor3 = accent().bright,
+        TextXAlignment = Enum.TextXAlignment.Right,
+        Text = "",
+    })
+    -- พื้นที่กดสูงกว่าเส้น เพื่อให้ใช้นิ้วลากง่าย
+    local hit = make("TextButton", {
+        Size = UDim2.new(1, -36, 0, 28),
+        Position = UDim2.new(0, 18, 0, 31),
+        BackgroundTransparency = 1,
+        Text = "",
+    }, c)
+    local track = make("Frame", {
+        Size = UDim2.new(1, 0, 0, 10),
+        Position = UDim2.new(0, 0, 0.5, -5),
+        BackgroundColor3 = Palette.Input,
+        BorderSizePixel = 0,
+    }, hit)
+    corner(track, UDim.new(1, 0))
+    local fill = make("Frame", {
+        Size = UDim2.new(0, 0, 1, 0),
+        BackgroundColor3 = accent().bright,
+        BorderSizePixel = 0,
+    }, track)
+    corner(fill, UDim.new(1, 0))
+    local thumb = make("Frame", {
+        Size = UDim2.new(0, 18, 0, 18),
+        Position = UDim2.new(1, -9, 0.5, -9),
+        BackgroundColor3 = Palette.Text,
+        BorderSizePixel = 0,
+    }, fill)
+    corner(thumb, UDim.new(1, 0))
+
+    local function sync()
+        local v = get()
+        fill.Size = UDim2.new(math.clamp((v - minV) / (maxV - minV), 0, 1), 0, 1, 0)
+        valueLabel.Text = tostring(v) .. (suffix or "")
+    end
+    sync()
+    table.insert(refreshers, sync)
+
+    local function fromX(x)
+        local ratio = math.clamp((x - track.AbsolutePosition.X) / math.max(track.AbsoluteSize.X, 1), 0, 1)
+        local v = minV + math.floor(ratio * (maxV - minV) / step + 0.5) * step
+        v = math.clamp(v, minV, maxV)
+        if v ~= get() then
+            set(v)
+            sync()
+            setStatus(title .. " = " .. tostring(v) .. (suffix or ""), accent().bright)
+        end
+    end
+
+    hit.InputBegan:Connect(function(input)
+        if not isPress(input) then return end
+        Content.ScrollingEnabled = false
+        activeDrag = {
+            input = input,
+            move = function(pos) fromX(pos.X) end,
+            finish = function() Content.ScrollingEnabled = true end,
+        }
+        fromX(input.Position.X)
+    end)
+end
+
+local function addTabs(title, options, get, set)
+    local c = card(70)
+    heading(c, title)
+    local holder = make("Frame", {
+        Size = UDim2.new(1, -24, 0, 32),
+        Position = UDim2.new(0, 12, 0, 30),
+        BackgroundColor3 = Palette.Input,
+        BorderSizePixel = 0,
+    }, c)
+    corner(holder)
+    local buttons = {}
+    local n = #options
+    for i, option in ipairs(options) do
+        local b = button(holder, {
+            Size = UDim2.new(1 / n, -6, 1, -6),
+            Position = UDim2.new((i - 1) / n, 3, 0, 3),
+            Text = option,
+            AutoButtonColor = false,
+            TextTruncate = Enum.TextTruncate.AtEnd,
+        })
+        buttons[option] = b
+        b.MouseButton1Click:Connect(function()
+            set(option)
+            refreshControls()
+        end)
+    end
+    local function sync()
+        for option, b in pairs(buttons) do
+            local on = (get() == option)
+            b.BackgroundColor3 = on and accent().main or Palette.Card
+            b.TextColor3 = on and Palette.Text or Palette.Dim
+        end
+    end
+    sync()
+    table.insert(refreshers, sync)
+end
+
+local function addTextbox(title, placeholder, get, commit)
+    local c = card(68)
+    heading(c, title)
+    local box = make("TextBox", {
+        Size = UDim2.new(1, -120, 0, 28),
+        Position = UDim2.new(0, 12, 0, 31),
+        BackgroundColor3 = Palette.Input,
+        BorderSizePixel = 0,
+        Text = get(),
+        PlaceholderText = placeholder,
+        PlaceholderColor3 = Palette.Dim,
+        TextColor3 = Palette.Text,
+        Font = Enum.Font.GothamMedium,
+        TextSize = 12,
+        ClearTextOnFocus = false,
+        ClipsDescendants = true,
+    }, c)
+    corner(box, UDim.new(0, 6))
+    local boxStroke = stroke(box)
+    local counter = label(c, {
+        Size = UDim2.new(0, 96, 0, 20),
+        Position = UDim2.new(1, -108, 0, 7),
+        Font = Enum.Font.Code,
+        TextSize = 10,
+        TextColor3 = Palette.Dim,
+        TextXAlignment = Enum.TextXAlignment.Right,
+        Text = "",
+    })
+    local apply = button(c, {
+        Size = UDim2.new(0, 90, 0, 28),
+        Position = UDim2.new(1, -102, 0, 31),
+        Text = "ยืนยัน",
+    })
+
+    local function count()
+        counter.Text = tostring(utf8.len(box.Text) or #box.Text) .. " ตัวอักษร"
+    end
+    count()
+    box:GetPropertyChangedSignal("Text"):Connect(count)
+    box.Focused:Connect(function()
+        boxStroke.Color = accent().bright
+        boxStroke.Thickness = 1.8
+    end)
+
+    local function submit()
+        local text = string.match(box.Text, "^%s*(.-)%s*$")
+        if text == "" then
+            box.Text = get()
+            setStatus("ข้อความว่าง - ใช้ค่าเดิม", Palette.Warn)
+        elseif text ~= get() then
+            commit(text)
+        end
+    end
+    box.FocusLost:Connect(function()
+        boxStroke.Color = Palette.Stroke
+        boxStroke.Thickness = 1
+        submit()
+    end)
+    apply.MouseButton1Click:Connect(submit)
+end
+
+local function addButton(title, desc, buttonText, callback)
+    local c = card(58)
+    heading(c, title, 122)
+    subText(c, desc, 122)
+    local b = button(c, {
+        Size = UDim2.new(0, 104, 0, 34),
+        Position = UDim2.new(1, -116, 0.5, -17),
+        Text = buttonText,
+    })
+    b.MouseButton1Click:Connect(function()
+        local ok, err = pcall(callback)
+        if not ok then setStatus("เกิดข้อผิดพลาด: " .. tostring(err), Palette.Warn) end
+    end)
+end
+
+-- ============================================================================
+-- 9) หมวดหมู่ทั้ง 7
+-- ============================================================================
+local currentPage = 1
+local openPage  -- ประกาศล่วงหน้า
+local shutdown  -- ประกาศล่วงหน้า
+
+local function applyAccent()
+    MainStroke.Color = accent().main
+    WatermarkStroke.Color = accent().bright
+    PerfStroke.Color = accent().main
+    PerfFill.BackgroundColor3 = accent().bright
+    TopPerf.TextColor3 = accent().bright
+    Content.ScrollBarImageColor3 = accent().bright
+end
+
+local function resetAll()
+    stopDrill()
+    for k, v in pairs(DEFAULTS) do State[k] = v end
+    brightFromDepth = false
+    restoreCollisions()
+    applyHumanoid()
+    applyLighting()
+    applyLowGraphics()
+    applyCamera()
+    applyAccent()
+    PerfHud.Visible = true
+    CoordLabel.Visible = false
+    Watermark.Size = UDim2.new(0, State.WatermarkSize, 0, State.WatermarkSize)
+    fitToScreen()
+end
+
+local Pages = {
+    {
+        name = "แมพ & แกนกลาง",
+        build = function(map)
+            addTextbox("ชื่อแมพเป้าหมาย (ปัจจุบัน: " .. map .. ")", "พิมพ์ชื่อ Model/Folder ใน Workspace",
+                function() return Config.MapName end,
+                function(text)
+                    stopDrill()
+                    Config.MapName = text
+                    clearVisuals()
+                    refreshTitle()
+                    if findMap() then
+                        setStatus("พบแมพ [" .. text .. "] พร้อมใช้งาน")
+                    else
+                        setStatus("ตั้งชื่อเป็น [" .. text .. "] แต่ยังไม่พบใน Workspace", Palette.Warn)
+                    end
+                    task.defer(function() openPage(currentPage) end)
+                end)
+            addTabs("โหมดเดินทางสู่แกนกลาง " .. map, { "ลงตรง", "เจาะเฉียง", "วาปทันที" },
+                function() return State.DrillMode end,
+                function(v)
+                    stopDrill()
+                    State.DrillMode = v
+                    setStatus("โหมดของแมพ [" .. Config.MapName .. "]: " .. v, accent().bright)
+                end)
+            addToggle("เจาะไปแกนกลางของโลก (" .. map .. ")", "เปิดเพื่อเริ่มเจาะ / ปิดเพื่อหยุด",
+                function() return drilling end,
+                function(on)
+                    if on then startDrill() else stopDrill("หยุดเจาะแมพ [" .. Config.MapName .. "] แล้ว") end
+                end)
+            addSlider("ความเร็วเจาะ " .. map, 20, 500, 10,
+                function() return State.DrillSpeed end,
+                function(v) State.DrillSpeed = v end, " studs/s")
+            addSlider("ความลึกใต้แมพ " .. map, 20, 2000, 10,
+                function() return State.DrillDepth end,
+                function(v) State.DrillDepth = v end, " studs")
+            addButton("วาปสู่แกนกลาง " .. map, "ไปยังแกนกลางทันที", "ไปแกนกลาง", warpToCore)
+            addButton("กลับขึ้นจากแกนกลาง " .. map, "กลับจุดที่ยืนก่อนเจาะ และลบพื้นแกนกลาง", "กลับขึ้น", returnToSurface)
+        end,
+    },
+    {
+        name = "ผู้เล่น",
+        build = function(map)
+            addToggle("ทะลุกำแพง Noclip (" .. map .. ")", "เดินทะลุสิ่งกีดขวางในแมพ " .. map,
+                function() return State.Noclip end,
+                function(on)
+                    State.Noclip = on
+                    if not on then restoreCollisions() end
+                    setStatus("Noclip: " .. (on and "เปิด" or "ปิด"))
+                end)
+            addToggle("วิ่งเร็วใน " .. map, "ใช้ค่าจากสไลด์ด้านล่าง",
+                function() return State.SpeedOn end,
+                function(on) State.SpeedOn = on applyHumanoid() setStatus("วิ่งเร็ว: " .. (on and "เปิด" or "ปิด")) end)
+            addSlider("ความเร็ววิ่ง " .. map, 16, 200, 2,
+                function() return State.SpeedValue end,
+                function(v) State.SpeedValue = v applyHumanoid() end)
+            addToggle("กระโดดสูงใน " .. map, "ใช้ค่าจากสไลด์ด้านล่าง",
+                function() return State.JumpOn end,
+                function(on) State.JumpOn = on applyHumanoid() setStatus("กระโดดสูง: " .. (on and "เปิด" or "ปิด")) end)
+            addSlider("พลังกระโดด " .. map, 50, 300, 5,
+                function() return State.JumpValue end,
+                function(v) State.JumpValue = v applyHumanoid() end)
+            addToggle("กระโดดไม่จำกัดใน " .. map, "กดกระโดดซ้ำกลางอากาศได้",
+                function() return State.InfiniteJump end,
+                function(on) State.InfiniteJump = on setStatus("กระโดดไม่จำกัด: " .. (on and "เปิด" or "ปิด")) end)
+            addButton("เกิดใหม่ใน " .. map, "รีเซ็ตตัวละคร", "รีเซ็ต", function()
+                local _, hum = getParts()
+                if hum then hum.Health = 0 setStatus("รีเซ็ตตัวละครแล้ว", Palette.Warn) end
+            end)
+        end,
+    },
+    {
+        name = "ประสิทธิภาพ 9M",
+        build = function(map)
+            addToggle("แถบประสิทธิภาพสูงสุด 9 ล้าน (" .. map .. ")", "แสดงแถบมุมซ้ายบน ลากย้ายได้",
+                function() return State.PerfBar end,
+                function(on) State.PerfBar = on PerfHud.Visible = on end)
+            addTabs("FPS ที่นับเป็นคะแนนเต็ม 9M (" .. map .. ")", { "30", "60", "120" },
+                function() return State.TargetFps end,
+                function(v) State.TargetFps = v setStatus("คะแนนเต็มที่ " .. v .. " FPS", accent().bright) end)
+            addToggle("ลดกราฟิกแมพ " .. map, "ปิดเงา ควัน ไฟ อนุภาค เพื่อเพิ่มความลื่น",
+                function() return State.LowGraphics end,
+                function(on) State.LowGraphics = on applyLowGraphics() end)
+        end,
+    },
+    {
+        name = "กล้อง & แสง",
+        build = function(map)
+            addToggle("สว่างทั้งแมพ " .. map, "มองเห็นชัดแม้อยู่ลึกใต้ดิน",
+                function() return State.FullBright end,
+                function(on) State.FullBright = on applyLighting() setStatus("FullBright: " .. (on and "เปิด" or "ปิด")) end)
+            addSlider("ระดับความสว่าง " .. map, 1, 8, 1,
+                function() return State.Brightness end,
+                function(v) State.Brightness = v applyLighting() end)
+            addToggle("ซูมกล้องไกลใน " .. map, "ใช้ระยะจากสไลด์ด้านล่าง",
+                function() return State.ZoomOn end,
+                function(on) State.ZoomOn = on applyCamera() end)
+            addSlider("ระยะซูมสูงสุด " .. map, 50, 1000, 50,
+                function() return State.ZoomValue end,
+                function(v) State.ZoomValue = v applyCamera() end)
+            addToggle("ปรับมุมกว้าง FOV (" .. map .. ")", "ใช้ค่าจากสไลด์ด้านล่าง",
+                function() return State.FovOn end,
+                function(on) State.FovOn = on applyCamera() end)
+            addSlider("ค่า FOV " .. map, 40, 120, 5,
+                function() return State.FovValue end,
+                function(v) State.FovValue = v applyCamera() end)
+            addButton("หันกล้องไปแกนกลาง " .. map, "หมุนมุมมองลงหาแกนกลาง", "มองแกนกลาง", function()
+                local core = computeCore()
+                local cam = Workspace.CurrentCamera
+                if core and cam then
+                    cam.CFrame = CFrame.lookAt(cam.CFrame.Position, core)
+                    setStatus("หันกล้องไปแกนกลางแมพ [" .. Config.MapName .. "]")
+                end
+            end)
+        end,
+    },
+    {
+        name = "ระบบอัตโนมัติ",
+        build = function(map)
+            addToggle("เจาะอัตโนมัติหลังเกิดใหม่ (" .. map .. ")", "เกิดใหม่แล้วเจาะกลับแกนกลางเอง",
+                function() return State.AutoDrillRespawn end,
+                function(on) State.AutoDrillRespawn = on setStatus("เจาะหลังเกิดใหม่: " .. (on and "เปิด" or "ปิด")) end)
+            addToggle("เปิดไฟอัตโนมัติใต้แมพ " .. map, "สว่างเองเมื่อลงต่ำกว่าพื้นแมพ",
+                function() return State.AutoBrightDeep end,
+                function(on)
+                    State.AutoBrightDeep = on
+                    if not on then brightFromDepth = false applyLighting() end
+                end)
+        end,
+    },
+    {
+        name = "เครื่องมือตรวจสอบ",
+        build = function(map)
+            addToggle("แสดงลูกแก้วและเสาแสง (" .. map .. ")", "มีผลกับการเจาะ/วาปครั้งถัดไป",
+                function() return State.ShowMarker end,
+                function(on) State.ShowMarker = on end)
+            addTabs("สีแกนกลาง " .. map, { "ม่วงนีออน", "ม่วงเข้ม", "ชมพูนีออน" },
+                function() return State.MarkerColor end,
+                function(v) State.MarkerColor = v setStatus("สีแกนกลาง: " .. v, accent().bright) end)
+            addToggle("แสดงพิกัดสด (" .. map .. ")", "แสดง X Y Z ด้านล่างจอ",
+                function() return State.ShowCoords end,
+                function(on) State.ShowCoords = on CoordLabel.Visible = on end)
+            addButton("สแกนแมพ " .. map, "ดูขนาด จำนวนชิ้นส่วน และความลึกแกนกลาง", "สแกน", function()
+                local m = requireMap()
+                if not m then return end
+                local _, size, count = getBounds(m)
+                local core = computeCore()
+                if size and core then
+                    setStatus(string.format("[%s] %d ชิ้น | ขนาด %.0f x %.0f x %.0f | แกนกลาง Y=%.0f",
+                        Config.MapName, count, size.X, size.Y, size.Z, core.Y))
+                end
+            end)
+            addButton("ค้นหาชื่อแมพอัตโนมัติ", "เลือก Model/Folder ที่มี Part มากที่สุดใน Workspace", "ค้นหา", function()
+                local best, bestCount = nil, 0
+                for _, obj in ipairs(Workspace:GetChildren()) do
+                    if (obj:IsA("Model") or obj:IsA("Folder")) and not Players:GetPlayerFromCharacter(obj)
+                        and not string.find(obj.Name, "CoreVisuals_", 1, true) then
+                        local _, _, count = getBounds(obj)
+                        if count and count > bestCount then best, bestCount = obj, count end
+                    end
+                end
+                if not best then setStatus("ไม่พบ Model/Folder แมพใน Workspace", Palette.Warn) return end
+                stopDrill()
+                clearVisuals()
+                Config.MapName = best.Name
+                refreshTitle()
+                openPage(currentPage)
+                setStatus("เลือกแมพ [" .. best.Name .. "] (" .. bestCount .. " ชิ้น)")
+            end)
+        end,
+    },
+    {
+        name = "ตั้งค่า & ลายน้ำ",
+        build = function(map)
+            addTextbox("ข้อความบนวงกลมลายน้ำ (" .. map .. ")", "ข้อความสั้น ๆ",
+                function() return (string.gsub(Config.WatermarkText, "\n", " ")) end,
+                function(text)
+                    Config.WatermarkText = text
+                    WatermarkLabel.Text = text
+                    setStatus("เปลี่ยนข้อความลายน้ำแล้ว")
+                end)
+            addSlider("ขนาดวงกลมลายน้ำ", 48, 84, 2,
+                function() return State.WatermarkSize end,
+                function(v) State.WatermarkSize = v Watermark.Size = UDim2.new(0, v, 0, v) end, " px")
+            addSlider("ขนาดหน้าต่าง GUI", 60, 120, 5,
+                function() return State.UiScale end,
+                function(v)
+                    State.UiScale = v
+                    -- ปรับขนาดหลังปล่อยนิ้ว เพื่อไม่ให้สไลด์ขยับหนีขณะลาก
+                    if activeDrag then activeDrag.after = fitToScreen end
+                end, " %")
+            addTabs("โทนสีม่วง", { "ม่วงสด", "ม่วงชมพู", "ม่วงคราม" },
+                function() return State.Accent end,
+                function(v)
+                    State.Accent = v
+                    applyAccent()
+                    task.defer(function() openPage(currentPage) end)
+                end)
+            addButton("รีเซ็ตตำแหน่ง", "ย้ายลายน้ำ แถบ 9M และหน้าต่างกลับมุมซ้ายบน", "รีเซ็ต", function()
+                Watermark.Position = WATERMARK_HOME
+                PerfHud.Position = UDim2.new(0, 13, 0, 156)
+                Main.Position = UDim2.new(0, 108, 0, 64)
+                setStatus("รีเซ็ตตำแหน่งแล้ว")
+            end)
+            addButton("คืนค่าเริ่มต้นทั้งหมด", "ปิดทุกฟังก์ชันและคืนค่าเดิม", "คืนค่า", function()
+                resetAll()
+                openPage(currentPage)
+                setStatus("คืนค่าเริ่มต้นทั้งหมดแล้ว")
+            end)
+            addButton("ปิดสคริปต์", "คืนค่าทุกอย่างและลบ GUI ออก", "ปิดสคริปต์", function() shutdown() end)
+        end,
+    },
+}
+
+local pageButtons = {}
+
+openPage = function(index)
+    currentPage = index
+    refreshers = {}
+    order = 0
+    activeDrag = nil
+    Content.ScrollingEnabled = true
+    for _, child in ipairs(Content:GetChildren()) do
+        if child:IsA("GuiObject") then child:Destroy() end
+    end
+    for i, info in ipairs(pageButtons) do
+        local on = (i == index)
+        info.button.BackgroundColor3 = on and Palette.Deep or Palette.Card
+        info.stroke.Color = on and accent().bright or Palette.Stroke
+        info.stroke.Thickness = on and 1.8 or 1
+        info.map.Text = "แมพ: " .. Config.MapName
+    end
+    Pages[index].build(Config.MapName)
+    Content.CanvasPosition = Vector2.new(0, 0)
+end
+
+for i, page in ipairs(Pages) do
+    local b = button(Sidebar, {
+        Size = UDim2.new(1, 0, 0, 42),
+        BackgroundColor3 = Palette.Card,
+        Text = "",
+        LayoutOrder = i,
+    })
+    label(b, {
+        Size = UDim2.new(1, -16, 0, 20),
+        Position = UDim2.new(0, 10, 0, 3),
+        TextSize = 11,
+        Text = i .. ". " .. page.name,
+    })
+    local mapLabel = label(b, {
+        Size = UDim2.new(1, -16, 0, 16),
+        Position = UDim2.new(0, 10, 0, 22),
+        Font = Enum.Font.Gotham,
+        TextSize = 9,
+        TextColor3 = Palette.Dim,
+        Text = "",
+    })
+    pageButtons[i] = { button = b, stroke = stroke(b), map = mapLabel }
+    b.MouseButton1Click:Connect(function() openPage(i) end)
+end
+
+-- ============================================================================
+-- 10) ลูปการทำงานต่อเนื่อง
+-- ============================================================================
+connect(RunService.Stepped, function(_, dt)
+    local char, _, root = getParts()
+    if not char then
+        if drilling then stopDrill("ตัวละครหายระหว่างเจาะ - หยุดแล้ว") end
+        return
+    end
+
+    if State.Noclip or drilling then
+        for _, p in ipairs(char:GetDescendants()) do
+            if p:IsA("BasePart") and p.CanCollide then
+                noclipOriginal[p] = true
+                p.CanCollide = false
+            end
+        end
+    elseif next(noclipOriginal) then
+        restoreCollisions()
+    end
+
+    if drilling then
+        local remaining = State.DrillSpeed * math.min(dt, 0.1)
+        while remaining > 0 and drillPath[1] do
+            local offset = drillPath[1] - drillPos
+            local dist = offset.Magnitude
+            if dist <= remaining then
+                drillPos = table.remove(drillPath, 1)
+                remaining = remaining - dist
+            else
+                drillPos = drillPos + offset.Unit * remaining
+                remaining = 0
+            end
+        end
+        moveTo(char, root, drillPos)
+        if not drillPath[1] then
+            arrive(drillPos - Vector3.new(0, STAND, 0))
+        end
+    end
+end)
+
+local fpsSmooth, timer = 60, 0
+local deepName, deepBottom, deepAge = nil, nil, 0   -- จำความสูงพื้นแมพ ไม่ต้องสแกนถี่
+
+connect(RunService.Heartbeat, function(dt)
+    applyHumanoid()
+    if State.FovOn then applyCamera() end
+
+    fpsSmooth = fpsSmooth + (1 / math.max(dt, 0.001) - fpsSmooth) * 0.1
+    timer = timer + dt
+    if timer < 0.2 then return end
+    timer = 0
+
+    local ratio = math.clamp(fpsSmooth / tonumber(State.TargetFps), 0, 1)
+    local score = math.floor(ratio * Config.MaxPerf)
+    PerfText.Text = string.format("%.2fM / 9M", score / 1000000)
+    PerfFill.Size = UDim2.new(ratio, 0, 1, 0)
+    TopPerf.Text = string.format("PERF %d | %d FPS", score, math.floor(fpsSmooth + 0.5))
+
+    local _, _, root = getParts()
+    if root then
+        local p = root.Position
+        CoordLabel.Text = string.format("X %.0f  Y %.0f  Z %.0f", p.X, p.Y, p.Z)
+        if State.AutoBrightDeep then
+            deepAge = deepAge + 0.2
+            if deepName ~= Config.MapName or deepAge >= 5 then
+                deepName, deepAge, deepBottom = Config.MapName, 0, nil
+                local map = findMap()
+                if map then
+                    local center, size = getBounds(map)
+                    if center then deepBottom = center.Y - size.Y / 2 end
+                end
+            end
+            if deepBottom then
+                local deep = p.Y < deepBottom
+                if deep ~= brightFromDepth then
+                    brightFromDepth = deep
+                    applyLighting()
+                end
+            end
+        end
+    end
+end)
+
+connect(UserInputService.JumpRequest, function()
+    if not State.InfiniteJump then return end
+    local _, hum = getParts()
+    if hum then hum:ChangeState(Enum.HumanoidStateType.Jumping) end
+end)
+
+connect(UserInputService.InputBegan, function(input, processed)
+    if not processed and input.KeyCode == Enum.KeyCode.RightShift then
+        setWindowVisible(not Main.Visible)
+    end
+end)
+
+connect(LocalPlayer.CharacterRemoving, function()
+    stopDrill()
+    noclipOriginal = {}
+    saved.speed, saved.jump, saved.useJumpPower = nil, nil, nil
+    returnCFrame = nil
+    clearVisuals()
+end)
+
+connect(LocalPlayer.CharacterAdded, function(char)
+    char:WaitForChild("HumanoidRootPart", 10)
+    char:WaitForChild("Humanoid", 10)
+    task.wait(1.5)
+    if alive and State.AutoDrillRespawn and LocalPlayer.Character == char then
+        startDrill()
+        refreshControls()
+    end
+end)
+
+shutdown = function()
+    if not alive then return end
+    alive = false
+    -- ถ้ายังอยู่ใต้แมพ ให้พากลับก่อน จะได้ไม่ตกเมื่อพื้นถูกลบ
+    if returnCFrame then returnToSurface() end
+    resetAll()
+    clearVisuals()
+    for _, c in ipairs(connections) do c:Disconnect() end
+    connections = {}
+    ScreenGui:Destroy()
+end
+
+connect(ScreenGui.Destroying, function() shutdown() end)
+
+-- ============================================================================
+-- เริ่มต้น
+-- ============================================================================
+refreshTitle()
+openPage(1)
+fitToScreen()
+if findMap() then
+    setStatus("พร้อมใช้งาน | แมพ [" .. Config.MapName .. "]")
+else
+    setStatus("ยังไม่พบแมพ [" .. Config.MapName .. "] - พิมพ์ชื่อแมพ หรือใช้ปุ่มค้นหาในหมวด 6", Palette.Warn)
+end
