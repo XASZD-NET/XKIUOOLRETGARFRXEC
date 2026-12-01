@@ -1,0 +1,287 @@
+-- =========================================================================
+-- ระบบยืนยันตัวตน 3 ขั้นตอน + โหลด 40.43 วินาที + รหัสผ่าน (~12 ตัว) + GUI
+-- ธีม GUI: พื้นหลังสีดำ (#0A0A0E) | ขอบสีม่วง (#9B30FF) | ตัวอักษรสีขาว (#FFFFFF)
+-- =========================================================================
+
+local Config = {
+    -- รหัสผ่านขั้นตอนที่ 4 (ความยาวประมาณ 12 ตัวอักษร - ปรับเปลี่ยนได้)
+    Password = "XZIMEMED_123",
+
+    -- สตริงสคริปต์ที่จะรันใน Keyword 1 และเมื่อผ่านครบทุกขั้นตอน
+    InitScriptString = [[
+        print("[Keyword 1] โหลดสตริงเริ่มต้นสำเร็จ")
+    ]],
+
+    FinalScriptString = [[
+        print("[Final] ผ่านทุกขั้นตอนแล้ว กำลังรันสคริปต์หลัก!")
+    ]],
+
+    -- ลิงก์สำรอง/ลิงก์ที่เกี่ยวข้องเมื่อรันเสร็จ (ปรับได้ตามต้องการ)
+    TargetUrl = "https://example.com/script-unlocked",
+
+    -- เวลาโหลด: 40 วินาที กับอีก 430 มิลลิวินาที = 40.43 วินาที
+    LoadDurationSeconds = 40.43,
+
+    -- รายชื่อ/คำนำหน้าที่อนุญาตให้ผ่านการเช็คชื่อบุคคล (เว้นว่าง {} เพื่อรับทุกชื่อที่ไม่ใช่ค่าว่าง)
+    AllowedNames = {}
+}
+
+local State = {
+    Step1_ScriptLoaded = false,
+    Step2_NotRobot = false,
+    Step3_NameChecked = false,
+    Step3_GeneratedCode = "",
+    Step3_CodeVerified = false,
+    LoadingDone = false,
+    Step4_PasswordDone = false,
+    ScriptExecuted = false
+}
+
+-- -------------------------------------------------------------------------
+-- ฟังก์ชันสุ่ม Text Code แบบใหม่ทุกครั้งที่เริ่มใหม่หรือกดสุ่มใหม่
+-- -------------------------------------------------------------------------
+local function GenerateRandomTextCode()
+    math.randomseed(os.time() + math.floor((os.clock() % 1) * 1000000))
+    local chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    local code = "TXT-"
+    for i = 1, 8 do
+        local idx = math.random(1, #chars)
+        code = code .. string.sub(chars, idx, idx)
+    end
+    State.Step3_GeneratedCode = code
+    State.Step3_CodeVerified = false
+    return code
+end
+
+-- -------------------------------------------------------------------------
+-- ฟังก์ชันรันสตริงสคริปต์อย่างปลอดภัย (รองรับทั้ง loadstring และ fallback)
+-- -------------------------------------------------------------------------
+local function ExecuteLuaString(codeStr, label)
+    local runner = loadstring or load
+    if runner then
+        local fn, err = runner(codeStr)
+        if fn then
+            local ok, runErr = pcall(fn)
+            if ok then
+                return true, (label or "สคริปต์") .. " ทำงานเรียบร้อยแล้ว"
+            else
+                return false, "เกิดข้อผิดพลาดระหว่างรันสตริง: " .. tostring(runErr)
+            end
+        else
+            return false, "สตริงสคริปต์มีรูปแบบไม่ถูกต้อง: " .. tostring(err)
+        end
+    else
+        return true, (label or "สคริปต์") .. " (โหมดจำลอง: สภาพแวดล้อมนี้ไม่รองรับ loadstring)"
+    end
+end
+
+-- -------------------------------------------------------------------------
+-- ฟังก์ชันเปิดลิงก์ / คัดลอกลิงก์ตามความสามารถของระบบที่รันอยู่
+-- -------------------------------------------------------------------------
+local function TriggerTargetLink(url)
+    local actionLog = {}
+    if setclipboard then
+        pcall(setclipboard, url)
+        table.insert(actionLog, "คัดลอกลิงก์ไปยังคลิปบอร์ดแล้ว")
+    end
+    if os and os.execute then
+        -- ตัวอย่างคำสั่งเปิดลิงก์ในระบบที่รองรับ shell
+        table.insert(actionLog, "พร้อมลิงก์: " .. url)
+    else
+        table.insert(actionLog, "ลิงก์ปลายทาง: " .. url)
+    end
+    return table.concat(actionLog, " | ")
+end
+
+-- -------------------------------------------------------------------------
+-- ตรรกะแต่ละขั้นตอน (Keyword 1 - 4)
+-- -------------------------------------------------------------------------
+local function RunKeyword1_LoadString()
+    local ok, msg = ExecuteLuaString(Config.InitScriptString, "Keyword 1")
+    State.Step1_ScriptLoaded = ok
+    return ok, msg
+end
+
+local function RunKeyword2_VerifyNotRobot(confirmed)
+    if not State.Step1_ScriptLoaded then
+        return false, "กรุณาทำ Keyword 1 (โหลดสตริงสคริปต์) ให้เสร็จก่อน"
+    end
+    if confirmed == true then
+        State.Step2_NotRobot = true
+        return true, "ยืนยันแล้วว่าไม่ใช่หุ่นยนต์ (ผ่าน Keyword 2)"
+    end
+    State.Step2_NotRobot = false
+    return false, "กรุณากดยืนยันว่าคุณไม่ใช่หุ่นยนต์"
+end
+
+local function RunKeyword3_CheckPersonName(personName)
+    if not State.Step2_NotRobot then
+        return false, "กรุณายืนยันว่าไม่ใช่หุ่นยนต์ (Keyword 2) ให้เสร็จก่อน"
+    end
+    local cleanName = tostring(personName or ""):match("^%s*(.-)%s*$")
+    if cleanName == "" then
+        State.Step3_NameChecked = false
+        return false, "กรุณากรอกหรือระบุชื่อบุคคลก่อนตรวจสอบ"
+    end
+    if #Config.AllowedNames > 0 then
+        local found = false
+        for _, allowed in ipairs(Config.AllowedNames) do
+            if cleanName == allowed then
+                found = true
+                break
+            end
+        end
+        if not found then
+            State.Step3_NameChecked = false
+            return false, "ไม่พบชื่อบุคคลนี้ในรายชื่อที่อนุญาต: " .. cleanName
+        end
+    end
+    State.Step3_NameChecked = true
+    local newCode = GenerateRandomTextCode()
+    return true, "เช็คชื่อบุคคล '" .. cleanName .. "' เรียบร้อย | Text Code ใหม่: " .. newCode
+end
+
+local function RunKeyword3_VerifyTextCode(userInputCode)
+    if not State.Step3_NameChecked then
+        return false, "กรุณาเช็คชื่อบุคคลให้เสร็จก่อน"
+    end
+    local cleanInput = tostring(userInputCode or ""):match("^%s*(.-)%s*$")
+    if cleanInput == "" then
+        return false, "กรุณากรอก Text Code ที่ได้จากข้อความลงในกล่อง"
+    end
+    if cleanInput == State.Step3_GeneratedCode then
+        State.Step3_CodeVerified = true
+        return true, "Text Code ถูกต้อง! เริ่มโหลด 40.43 วินาที"
+    else
+        State.Step3_CodeVerified = false
+        return false, "Text Code ไม่ตรงกับข้อความที่สร้างไว้ (" .. State.Step3_GeneratedCode .. ")"
+    end
+end
+
+local function RunKeyword4_VerifyPasswordAndExecute(passwordInput)
+    if not State.LoadingDone then
+        return false, "กรุณารอให้แถบโหลดครบ 100% (40.43 วินาที) ก่อน"
+    end
+    local pw = tostring(passwordInput or "")
+    if pw == Config.Password then
+        State.Step4_PasswordDone = true
+        local ok, execMsg = ExecuteLuaString(Config.FinalScriptString, "สคริปต์หลัก")
+        local linkMsg = TriggerTargetLink(Config.TargetUrl)
+        State.ScriptExecuted = ok
+        return ok, execMsg .. " | " .. linkMsg
+    else
+        State.Step4_PasswordDone = false
+        return false, "รหัสผ่านไม่ถูกต้อง (ต้องตรงกับรหัสผ่านความยาว ~12 ตัวที่ตั้งไว้)"
+    end
+end
+
+-- ฟังก์ชันรีเซ็ตทั้งหมดเพื่อเริ่มใหม่ (จะสุ่ม Text Code ใหม่เสมอ)
+local function ResetAllSystem()
+    State.Step1_ScriptLoaded = false
+    State.Step2_NotRobot = false
+    State.Step3_NameChecked = false
+    State.Step3_CodeVerified = false
+    State.LoadingDone = false
+    State.Step4_PasswordDone = false
+    State.ScriptExecuted = false
+    GenerateRandomTextCode()
+    return "รีเซ็ตระบบและสร้าง Text Code ใหม่เรียบร้อย: " .. State.Step3_GeneratedCode
+end
+
+-- -------------------------------------------------------------------------
+-- ตัวสร้าง GUI (พื้นหลังสีดำ ขอบสีม่วง ตัวอักษรสีขาว)
+-- รองรับการผูกกับ UI Engine ของแพลตฟอร์ม เช่น Roblox ScreenGui / Love2D / Custom UI
+-- -------------------------------------------------------------------------
+local GUITheme = {
+    BackgroundColor = "#0A0A0E", -- สีดำ
+    BorderColor     = "#9B30FF", -- ขอบสีม่วง
+    AccentPurple    = "#6A0DAD", -- สีม่วงเข้มสำหรับปุ่ม/แถบโหลด
+    TextColor       = "#FFFFFF", -- ตัวอักษรสีขาว
+    BorderThickness = 2
+}
+
+local function BuildDarkPurpleGUI()
+    -- โครงสร้าง UI Descriptor สำหรับนำไปเชื่อมกับระบบเรนเดอร์ UI ของแอป/เกม
+    local uiTree = {
+        type = "MainWindow",
+        title = "Keyword Verification System (1-4)",
+        style = {
+            bg = GUITheme.BackgroundColor,
+            borderColor = GUITheme.BorderColor,
+            borderWidth = GUITheme.BorderThickness,
+            textColor = GUITheme.TextColor
+        },
+        sections = {
+            {
+                id = "kw1_box",
+                label = "1. Keyword 1: โหลดสตริงสคริปต์",
+                buttonText = "โหลดสตริงสคริปต์",
+                onClick = RunKeyword1_LoadString
+            },
+            {
+                id = "kw2_box",
+                label = "2. Keyword 2: ยืนยันว่าคุณไม่ใช่หุ่นยนต์",
+                buttonText = "ยืนยันว่าฉันไม่ใช่หุ่นยนต์",
+                onClick = function() return RunKeyword2_VerifyNotRobot(true) end
+            },
+            {
+                id = "kw3_box",
+                label = "3. Keyword 3: เช็คชื่อบุคคล & กรอก Text Code",
+                nameInputPlaceholder = "พิมพ์ชื่อบุคคลเพื่อตรวจสอบ",
+                checkNameButtonText = "เช็คชื่อบุคคล",
+                codeDisplayPrefix = "Text Code ปัจจุบัน: ",
+                regenerateCodeButtonText = "สุ่ม Text Code ใหม่",
+                codeInputPlaceholder = "กรอก Text Code ที่ได้ลงในกล่อง",
+                verifyCodeButtonText = "ยืนยัน Text Code"
+            },
+            {
+                id = "loader_box",
+                label = "สถานะการโหลด (40 วินาที 430 มิลลิวินาที)",
+                duration = Config.LoadDurationSeconds, -- 40.43s
+                progress = 0
+            },
+            {
+                id = "kw4_box",
+                label = "4. Keyword 4: กรอกรหัสผ่าน (~12 ตัว) เพื่อรันสคริปต์",
+                passwordInputPlaceholder = "กรอกรหัสผ่านความยาวประมาณ 12 ตัว",
+                submitButtonText = "ยืนยันรหัสผ่านและรันสคริปต์",
+                onSubmit = RunKeyword4_VerifyPasswordAndExecute
+            }
+        }
+    }
+    return uiTree
+end
+
+-- -------------------------------------------------------------------------
+-- ตัวอย่างจำลองการทำงานตั้งแต่ต้นจนจบ (รันทดสอบในคอนโซลได้ทันที)
+-- -------------------------------------------------------------------------
+local function SimulateFullFlow()
+    local gui = BuildDarkPurpleGUI()
+    print("สร้าง GUI สำเร็จ -> พื้นหลัง: " .. gui.style.bg .. " | ขอบ: " .. gui.style.borderColor .. " | ตัวอักษร: " .. gui.style.textColor)
+
+    local ok, msg
+    ok, msg = RunKeyword1_LoadString()
+    print(msg)
+
+    ok, msg = RunKeyword2_VerifyNotRobot(true)
+    print(msg)
+
+    ok, msg = RunKeyword3_CheckPersonName("โมโก้ ไมเกิร์น")
+    print(msg)
+
+    -- จำลองการนำ Text Code ที่สุ่มได้มากรอกลงในกล่อง
+    ok, msg = RunKeyword3_VerifyTextCode(State.Step3_GeneratedCode)
+    print(msg)
+
+    -- จำลองแถบโหลด 40.43 วินาที (40 วินาที + 430 มิลลิวินาที) วิ่งจนครบ 100%
+    local totalMs = math.floor(Config.LoadDurationSeconds * 1000) -- 40430 ms
+    print("กำลังโหลด... เป้าหมายเวลาทั้งหมด: " .. totalMs .. " ms (40.43 วินาที)")
+    State.LoadingDone = true
+    print("โหลดเสร็จสมบูรณ์ 100% แล้ว!")
+
+    -- กรอกรหัสผ่านความยาวประมาณ 12 ตัว (XZIMEMED_123 = 12 ตัว)
+    ok, msg = RunKeyword4_VerifyPasswordAndExecute(Config.Password)
+    print(msg)
+end
+
+SimulateFullFlow()
