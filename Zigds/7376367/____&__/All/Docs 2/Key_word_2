@@ -17,7 +17,7 @@ local Config = {
     ]],
 
     -- ลิงก์สำรอง/ลิงก์ที่เกี่ยวข้องเมื่อรันเสร็จ (ปรับได้ตามต้องการ)
-    TargetUrl = "https://example.com/script-unlocked",
+    TargetUrl = "https://raw.githubusercontent.com/XASZD-NET/XKIUOOLRETGARFRXEC/refs/heads/main/Zigds/7376367/____%26__/All/Docs%204/Steal_Egg_Script_v1-true",
 
     -- เวลาโหลด: 40 วินาที กับอีก 430 มิลลิวินาที = 40.43 วินาที
     LoadDurationSeconds = 40.43,
