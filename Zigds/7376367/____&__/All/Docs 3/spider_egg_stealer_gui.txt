@@ -1,659 +1,564 @@
--- ============================================================================
--- SPIDER ARM EGG STEALER GUI (DARK PURPLE EDITION)
--- Language: Lua (Roblox)
--- Features:
---   1. Dark Purple UI Theme
---   2. Draggable Watermark Circle positioned slightly top-left
---   3. Spider Arm Egg Stealing toggles & adjustable settings
---   4. Performance / Value Cap slider & input up to 9,000,000 (9 Million)
--- ============================================================================
+-- [[ SPIDER EGG STEALER - COMPLETE EDITION (DELTA) ]]
+-- ฟีเจอร์ครบ:
+-- 1. วงกลมลายน้ำโทนดำ-ม่วง ด้านซ้ายบนเล็กน้อย (ลากได้ + แตะเปิด/ปิดหน้าต่าง)
+-- 2. หน้าต่างหลักโทนดำ-ม่วง (ลากได้จากแถบด้านบน + ย่อ/ขยายได้)
+-- 3. ระบบวาร์ปไปหาไข่ -> เก็บอัตโนมัติ -> วาร์ปกลับจุดเดิม (ใช้แคช + แยก task ไม่บล็อก UI)
+-- 4. บันทึกจุดเซฟด้วยมือ / วาร์ปกลับจุดเซฟได้ทันที
+-- 5. ปรับค่าได้สูงสุด 9,000,000
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
-local TweenService = game:GetService("TweenService")
-local Workspace = game:GetService("Workspace")
 
 local LocalPlayer = Players.LocalPlayer
 local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
 
--- Clean up any existing GUI instance
-local existingGui = PlayerGui:FindFirstChild("SpiderEggStealerGUI")
-if existingGui then
-	existingGui:Destroy()
+if PlayerGui:FindFirstChild("CompleteSpiderEggUI") then
+    PlayerGui.CompleteSpiderEggUI:Destroy()
 end
 
--- ============================================================================
--- CONFIGURATION & ADJUSTABLE STATE
--- ============================================================================
 local MAX_CAP = 9000000
-
 local Config = {
-	AutoStealEgg = false,
-	SpiderArmReachBoost = false,
-	SpiderArmSpeedBoost = false,
-	AutoReturnBase = false,
-	PerformanceMode = false,
-	ArmReachValue = 35,          -- Adjustable reach distance
-	ArmPullSpeed = 60,           -- Adjustable pull speed
-	TargetCapValue = 9000000,    -- Adjustable limit up to 9,000,000 (9M)
-	GuiVisible = true,
+    AutoWarpSteal = false,
+    SearchRange = 2500,          -- ระยะค้นหาไข่ (สูงสุด 9,000,000)
+    PerfCap = 1000,              -- เพดานประสิทธิภาพ / ความเร็วรอบ (สูงสุด 9,000,000)
+    ReturnDelayMs = 20,          -- เวลาหน่วงก่อนวาร์ปกลับ ms (สูงสุด 9,000,000)
+    KeywordsRaw = "egg, ไข่",    -- คำค้นหาชื่อไข่ คั่นด้วยจุลภาค
+    EggKeywords = {"egg", "ไข่"},
+    SavedCFrame = nil
 }
 
--- Color Palette (Dark Purple)
-local Theme = {
-	Background = Color3.fromRGB(16, 10, 26),
-	Panel = Color3.fromRGB(26, 16, 42),
-	Card = Color3.fromRGB(36, 22, 58),
-	CardHover = Color3.fromRGB(48, 30, 76),
-	Accent = Color3.fromRGB(145, 65, 255),
-	AccentBright = Color3.fromRGB(178, 110, 255),
-	AccentDark = Color3.fromRGB(92, 36, 175),
-	TextPrimary = Color3.fromRGB(244, 238, 255),
-	TextSecondary = Color3.fromRGB(176, 156, 212),
-	Border = Color3.fromRGB(88, 48, 148),
-	Success = Color3.fromRGB(120, 220, 150),
-}
-
--- ============================================================================
--- HELPER FUNCTIONS
--- ============================================================================
-local function addCorner(instance, radius)
-	local corner = Instance.new("UICorner")
-	corner.CornerRadius = UDim.new(0, radius or 8)
-	corner.Parent = instance
-	return corner
+local function rebuildKeywords(rawText)
+    local list = {}
+    for part in string.gmatch(rawText, "[^,]+") do
+        local trimmed = string.match(part, "^%s*(.-)%s*$")
+        if trimmed and trimmed ~= "" then
+            table.insert(list, string.lower(trimmed))
+        end
+    end
+    if #list == 0 then
+        list = {"egg", "ไข่"}
+    end
+    Config.EggKeywords = list
 end
 
-local function addStroke(instance, color, thickness, transparency)
-	local stroke = Instance.new("UIStroke")
-	stroke.Color = color or Theme.Border
-	stroke.Thickness = thickness or 1.2
-	stroke.Transparency = transparency or 0.25
-	stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-	stroke.Parent = instance
-	return stroke
+-- ระบบลากที่รองรับทั้ง Touch (Delta มือถือ) และ Mouse
+local activeDragHandle = nil
+local activeDragTarget = nil
+local dragStartPos = nil
+local targetStartPos = nil
+local movedDist = 0
+local dragTapCallback = nil
+
+UserInputService.InputChanged:Connect(function(input)
+    if activeDragTarget and dragStartPos and targetStartPos then
+        if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseMovement then
+            local delta = input.Position - dragStartPos
+            movedDist = math.max(movedDist, delta.Magnitude)
+            activeDragTarget.Position = UDim2.new(
+                targetStartPos.X.Scale,
+                targetStartPos.X.Offset + delta.X,
+                targetStartPos.Y.Scale,
+                targetStartPos.Y.Offset + delta.Y
+            )
+        end
+    end
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+    if activeDragTarget and (input.UserInputType == Enum.UserInputType.Touch or input.UserInputType.MouseButton1) then
+        local wasTap = movedDist < 10
+        local cb = dragTapCallback
+        activeDragHandle = nil
+        activeDragTarget = nil
+        dragStartPos = nil
+        targetStartPos = nil
+        movedDist = 0
+        dragTapCallback = nil
+        if wasTap and cb then
+            cb()
+        end
+    end
+end)
+
+local function bindDrag(handle, target, onTap)
+    handle.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+            activeDragHandle = handle
+            activeDragTarget = target
+            dragStartPos = input.Position
+            targetStartPos = target.Position
+            movedDist = 0
+            dragTapCallback = onTap
+        end
+    end)
 end
 
-local function formatNumber(num)
-	local n = math.clamp(math.floor(tonumber(num) or 0), 0, MAX_CAP)
-	local formatted = tostring(n)
-	while true do
-		local k
-		formatted, k = string.gsub(formatted, "^(-?%d+)(%d%d%d)", "%1,%2")
-		if k == 0 then
-			break
-		end
-	end
-	return formatted
-end
-
-local function makeDraggable(dragHandle, targetFrame, onClickCallback)
-	local dragging = false
-	local dragInput = nil
-	local dragStart = Vector2.zero
-	local startPos = UDim2.new()
-	local movedDistance = 0
-
-	dragHandle.InputBegan:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			dragging = true
-			dragStart = input.Position
-			startPos = targetFrame.Position
-			movedDistance = 0
-
-			input.Changed:Connect(function()
-				if input.UserInputState == Enum.UserInputState.End then
-					dragging = false
-					if movedDistance < 6 and onClickCallback then
-						onClickCallback()
-					end
-				end
-			end)
-		end
-	end)
-
-	dragHandle.InputChanged:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
-			dragInput = input
-		end
-	end)
-
-	UserInputService.InputChanged:Connect(function(input)
-		if input == dragInput and dragging then
-			local delta = input.Position - dragStart
-			movedDistance = math.max(movedDistance, delta.Magnitude)
-			targetFrame.Position = UDim2.new(
-				startPos.X.Scale,
-				startPos.X.Offset + delta.X,
-				startPos.Y.Scale,
-				startPos.Y.Offset + delta.Y
-			)
-		end
-	end)
-end
-
--- ============================================================================
--- ROOT SCREEN GUI
--- ============================================================================
+-- สร้าง ScreenGui
 local ScreenGui = Instance.new("ScreenGui")
-ScreenGui.Name = "SpiderEggStealerGUI"
+ScreenGui.Name = "CompleteSpiderEggUI"
 ScreenGui.ResetOnSpawn = false
 ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-ScreenGui.DisplayOrder = 999
 ScreenGui.Parent = PlayerGui
 
--- ============================================================================
--- DRAGGABLE WATERMARK CIRCLE (SLIGHTLY TOP-LEFT)
--- ============================================================================
-local WatermarkCircle = Instance.new("Frame")
-WatermarkCircle.Name = "DraggableWatermarkCircle"
+-- 1. วงกลมลายน้ำด้านซ้ายบนเล็กน้อย (ลากได้ + แตะเปิด/ปิดหน้าต่าง)
+local WatermarkCircle = Instance.new("TextButton")
+WatermarkCircle.Name = "WatermarkCircle"
 WatermarkCircle.Size = UDim2.new(0, 62, 0, 62)
--- Positioned slightly in from top-left corner
-WatermarkCircle.Position = UDim2.new(0, 28, 0, 28)
-WatermarkCircle.BackgroundColor3 = Theme.Panel
-WatermarkCircle.Active = true
+WatermarkCircle.Position = UDim2.new(0, 26, 0, 30)
+WatermarkCircle.BackgroundColor3 = Color3.fromRGB(48, 14, 86)
+WatermarkCircle.TextColor3 = Color3.fromRGB(242, 222, 255)
+WatermarkCircle.Text = "SPIDER\n9M UI"
+WatermarkCircle.Font = Enum.Font.GothamBold
+WatermarkCircle.TextSize = 11
+WatermarkCircle.AutoButtonColor = false
 WatermarkCircle.Parent = ScreenGui
-addCorner(WatermarkCircle, 999)
-addStroke(WatermarkCircle, Theme.AccentBright, 2, 0.1)
 
-local WatermarkGradient = Instance.new("UIGradient")
-WatermarkGradient.Color = ColorSequence.new({
-	ColorSequenceKeypoint.new(0, Color3.fromRGB(48, 22, 86)),
-	ColorSequenceKeypoint.new(1, Color3.fromRGB(18, 9, 32)),
-})
-WatermarkGradient.Rotation = 135
-WatermarkGradient.Parent = WatermarkCircle
+local CircleCorner = Instance.new("UICorner")
+CircleCorner.CornerRadius = UDim.new(1, 0)
+CircleCorner.Parent = WatermarkCircle
 
-local WatermarkButton = Instance.new("TextButton")
-WatermarkButton.Name = "WatermarkClickArea"
-WatermarkButton.Size = UDim2.new(1, 0, 1, 0)
-WatermarkButton.BackgroundTransparency = 1
-WatermarkButton.Text = ""
-WatermarkButton.AutoButtonColor = false
-WatermarkButton.Parent = WatermarkCircle
+local CircleStroke = Instance.new("UIStroke")
+CircleStroke.Color = Color3.fromRGB(168, 85, 247)
+CircleStroke.Thickness = 2.5
+CircleStroke.Parent = WatermarkCircle
 
-local WatermarkTitle = Instance.new("TextLabel")
-WatermarkTitle.Name = "WatermarkLabel"
-WatermarkTitle.Size = UDim2.new(1, -6, 0.55, 0)
-WatermarkTitle.Position = UDim2.new(0, 3, 0.08, 0)
-WatermarkTitle.BackgroundTransparency = 1
-WatermarkTitle.Font = Enum.Font.GothamBold
-WatermarkTitle.Text = "SPIDER"
-WatermarkTitle.TextColor3 = Theme.TextPrimary
-WatermarkTitle.TextSize = 11
-WatermarkTitle.Parent = WatermarkCircle
+local CircleGradient = Instance.new("UIGradient")
+CircleGradient.Color = ColorSequence.new{
+    ColorSequenceKeypoint.new(0, Color3.fromRGB(98, 28, 155)),
+    ColorSequenceKeypoint.new(1, Color3.fromRGB(22, 8, 42))
+}
+CircleGradient.Rotation = 45
+CircleGradient.Parent = WatermarkCircle
 
-local WatermarkSub = Instance.new("TextLabel")
-WatermarkSub.Name = "WatermarkSubLabel"
-WatermarkSub.Size = UDim2.new(1, -6, 0.35, 0)
-WatermarkSub.Position = UDim2.new(0, 3, 0.55, 0)
-WatermarkSub.BackgroundTransparency = 1
-WatermarkSub.Font = Enum.Font.GothamMedium
-WatermarkSub.Text = "9M CAP"
-WatermarkSub.TextColor3 = Theme.AccentBright
-WatermarkSub.TextSize = 9
-WatermarkSub.Parent = WatermarkCircle
-
--- ============================================================================
--- MAIN DARK PURPLE WINDOW
--- ============================================================================
+-- 2. หน้าต่างหลักโทนดำ-ม่วง (ลากได้)
 local MainFrame = Instance.new("Frame")
-MainFrame.Name = "MainWindow"
-MainFrame.Size = UDim2.new(0, 390, 0, 470)
-MainFrame.Position = UDim2.new(0, 102, 0, 28)
-MainFrame.BackgroundColor3 = Theme.Background
-MainFrame.ClipsDescendants = true
+MainFrame.Name = "MainFrame"
+MainFrame.Size = UDim2.new(0, 325, 0, 385)
+MainFrame.Position = UDim2.new(0, 102, 0, 30)
+MainFrame.BackgroundColor3 = Color3.fromRGB(16, 9, 28)
+MainFrame.BorderSizePixel = 0
+MainFrame.Visible = true
 MainFrame.Parent = ScreenGui
-addCorner(MainFrame, 14)
-addStroke(MainFrame, Theme.Border, 1.5, 0.15)
 
-local MainGradient = Instance.new("UIGradient")
-MainGradient.Color = ColorSequence.new({
-	ColorSequenceKeypoint.new(0, Color3.fromRGB(26, 14, 44)),
-	ColorSequenceKeypoint.new(0.5, Color3.fromRGB(16, 10, 26)),
-	ColorSequenceKeypoint.new(1, Color3.fromRGB(12, 7, 20)),
-})
-MainGradient.Rotation = 45
-MainGradient.Parent = MainFrame
+local FrameCorner = Instance.new("UICorner")
+FrameCorner.CornerRadius = UDim.new(0, 14)
+FrameCorner.Parent = MainFrame
 
--- Top Header Bar
+local FrameStroke = Instance.new("UIStroke")
+FrameStroke.Color = Color3.fromRGB(139, 92, 246)
+FrameStroke.Thickness = 2
+FrameStroke.Parent = MainFrame
+
 local TopBar = Instance.new("Frame")
 TopBar.Name = "TopBar"
-TopBar.Size = UDim2.new(1, 0, 0, 48)
-TopBar.BackgroundColor3 = Theme.Panel
+TopBar.Size = UDim2.new(1, 0, 0, 40)
+TopBar.BackgroundColor3 = Color3.fromRGB(36, 15, 66)
 TopBar.BorderSizePixel = 0
 TopBar.Parent = MainFrame
-addCorner(TopBar, 14)
 
-local TopBarFix = Instance.new("Frame")
-TopBarFix.Size = UDim2.new(1, 0, 0, 14)
-TopBarFix.Position = UDim2.new(0, 0, 1, -14)
-TopBarFix.BackgroundColor3 = Theme.Panel
-TopBarFix.BorderSizePixel = 0
-TopBarFix.Parent = TopBar
+local TopCorner = Instance.new("UICorner")
+TopCorner.CornerRadius = UDim.new(0, 14)
+TopCorner.Parent = TopBar
 
-local TitleLabel = Instance.new("TextLabel")
-TitleLabel.Name = "HeaderTitle"
-TitleLabel.Size = UDim2.new(1, -90, 1, 0)
-TitleLabel.Position = UDim2.new(0, 14, 0, 0)
-TitleLabel.BackgroundTransparency = 1
-TitleLabel.Font = Enum.Font.GothamBold
-TitleLabel.Text = "SPIDER ARM EGG STEALER"
-TitleLabel.TextColor3 = Theme.TextPrimary
-TitleLabel.TextSize = 14
-TitleLabel.TextXAlignment = Enum.TextXAlignment.Left
-TitleLabel.Parent = TopBar
+local Title = Instance.new("TextLabel")
+Title.Size = UDim2.new(1, -70, 1, 0)
+Title.Position = UDim2.new(0, 12, 0, 0)
+Title.BackgroundTransparency = 1
+Title.Text = "SPIDER EGG STEALER | COMPLETE 9M"
+Title.TextColor3 = Color3.fromRGB(233, 213, 255)
+Title.Font = Enum.Font.GothamBold
+Title.TextSize = 12
+Title.TextXAlignment = Enum.TextXAlignment.Left
+Title.Parent = TopBar
 
-local BadgeLabel = Instance.new("TextLabel")
-BadgeLabel.Name = "CapBadge"
-BadgeLabel.Size = UDim2.new(0, 66, 0, 24)
-BadgeLabel.Position = UDim2.new(1, -78, 0.5, -12)
-BadgeLabel.BackgroundColor3 = Theme.AccentDark
-BadgeLabel.Font = Enum.Font.GothamBold
-BadgeLabel.Text = "MAX 9M"
-BadgeLabel.TextColor3 = Theme.TextPrimary
-BadgeLabel.TextSize = 11
-BadgeLabel.Parent = TopBar
-addCorner(BadgeLabel, 6)
-addStroke(BadgeLabel, Theme.AccentBright, 1, 0.3)
+local MinBtn = Instance.new("TextButton")
+MinBtn.Size = UDim2.new(0, 28, 0, 28)
+MinBtn.Position = UDim2.new(1, -36, 0, 6)
+MinBtn.BackgroundColor3 = Color3.fromRGB(88, 28, 135)
+MinBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+MinBtn.Text = "-"
+MinBtn.Font = Enum.Font.GothamBold
+MinBtn.TextSize = 16
+MinBtn.Parent = TopBar
 
--- Scrolling Content Area
-local ScrollContent = Instance.new("ScrollingFrame")
-ScrollContent.Name = "ContentContainer"
-ScrollContent.Size = UDim2.new(1, -16, 1, -60)
-ScrollContent.Position = UDim2.new(0, 8, 0, 54)
-ScrollContent.BackgroundTransparency = 1
-ScrollContent.ScrollBarThickness = 4
-ScrollContent.ScrollBarImageColor3 = Theme.Accent
-ScrollContent.CanvasSize = UDim2.new(0, 0, 0, 640)
-ScrollContent.Parent = MainFrame
+local MinCorner = Instance.new("UICorner")
+MinCorner.CornerRadius = UDim.new(0, 8)
+MinCorner.Parent = MinBtn
 
-local ListLayout = Instance.new("UIListLayout")
-ListLayout.Padding = UDim.new(0, 10)
-ListLayout.SortOrder = Enum.SortOrder.LayoutOrder
-ListLayout.Parent = ScrollContent
-
-ListLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
-	ScrollContent.CanvasSize = UDim2.new(0, 0, 0, ListLayout.AbsoluteContentSize.Y + 14)
+MinBtn.MouseButton1Click:Connect(function()
+    MainFrame.Visible = not MainFrame.Visible
 end)
 
--- ============================================================================
--- UI COMPONENT BUILDERS
--- ============================================================================
-local function createSectionTitle(text, order)
-	local label = Instance.new("TextLabel")
-	label.Name = "Section_" .. tostring(order)
-	label.Size = UDim2.new(1, -4, 0, 22)
-	label.BackgroundTransparency = 1
-	label.Font = Enum.Font.GothamBold
-	label.Text = string.upper(text)
-	label.TextColor3 = Theme.AccentBright
-	label.TextSize = 11
-	label.TextXAlignment = Enum.TextXAlignment.Left
-	label.LayoutOrder = order
-	label.Parent = ScrollContent
-	return label
-end
-
-local function createToggle(titleText, descText, initialState, order, onToggle)
-	local card = Instance.new("Frame")
-	card.Name = "Toggle_" .. titleText
-	card.Size = UDim2.new(1, -4, 0, 54)
-	card.BackgroundColor3 = Theme.Card
-	card.LayoutOrder = order
-	card.Parent = ScrollContent
-	addCorner(card, 10)
-	addStroke(card, Theme.Border, 1, 0.45)
-
-	local lbl = Instance.new("TextLabel")
-	lbl.Size = UDim2.new(1, -72, 0, 20)
-	lbl.Position = UDim2.new(0, 12, 0, 8)
-	lbl.BackgroundTransparency = 1
-	lbl.Font = Enum.Font.GothamBold
-	lbl.Text = titleText
-	lbl.TextColor3 = Theme.TextPrimary
-	lbl.TextSize = 13
-	lbl.TextXAlignment = Enum.TextXAlignment.Left
-	lbl.Parent = card
-
-	local desc = Instance.new("TextLabel")
-	desc.Size = UDim2.new(1, -72, 0, 16)
-	desc.Position = UDim2.new(0, 12, 0, 28)
-	desc.BackgroundTransparency = 1
-	desc.Font = Enum.Font.Gotham
-	desc.Text = descText
-	desc.TextColor3 = Theme.TextSecondary
-	desc.TextSize = 11
-	desc.TextXAlignment = Enum.TextXAlignment.Left
-	desc.Parent = card
-
-	local switchBg = Instance.new("TextButton")
-	switchBg.Size = UDim2.new(0, 46, 0, 24)
-	switchBg.Position = UDim2.new(1, -58, 0.5, -12)
-	switchBg.BackgroundColor3 = initialState and Theme.Accent or Color3.fromRGB(52, 36, 78)
-	switchBg.Text = ""
-	switchBg.AutoButtonColor = false
-	switchBg.Parent = card
-	addCorner(switchBg, 999)
-
-	local knob = Instance.new("Frame")
-	knob.Size = UDim2.new(0, 18, 0, 18)
-	knob.Position = initialState and UDim2.new(1, -21, 0.5, -9) or UDim2.new(0, 3, 0.5, -9)
-	knob.BackgroundColor3 = Theme.TextPrimary
-	knob.Parent = switchBg
-	addCorner(knob, 999)
-
-	local state = initialState
-	local function setVisual(active)
-		state = active
-		TweenService:Create(switchBg, TweenInfo.new(0.16), {
-			BackgroundColor3 = active and Theme.Accent or Color3.fromRGB(52, 36, 78)
-		}):Play()
-		TweenService:Create(knob, TweenInfo.new(0.16), {
-			Position = active and UDim2.new(1, -21, 0.5, -9) or UDim2.new(0, 3, 0.5, -9)
-		}):Play()
-	end
-
-	switchBg.MouseButton1Click:Connect(function()
-		setVisual(not state)
-		if onToggle then
-			onToggle(state)
-		end
-	end)
-
-	return setVisual
-end
-
-local function createSlider(titleText, minVal, maxVal, defaultVal, order, formatter, onChange)
-	local card = Instance.new("Frame")
-	card.Name = "Slider_" .. titleText
-	card.Size = UDim2.new(1, -4, 0, 62)
-	card.BackgroundColor3 = Theme.Card
-	card.LayoutOrder = order
-	card.Parent = ScrollContent
-	addCorner(card, 10)
-	addStroke(card, Theme.Border, 1, 0.45)
-
-	local lbl = Instance.new("TextLabel")
-	lbl.Size = UDim2.new(0.58, 0, 0, 22)
-	lbl.Position = UDim2.new(0, 12, 0, 6)
-	lbl.BackgroundTransparency = 1
-	lbl.Font = Enum.Font.GothamBold
-	lbl.Text = titleText
-	lbl.TextColor3 = Theme.TextPrimary
-	lbl.TextSize = 12
-	lbl.TextXAlignment = Enum.TextXAlignment.Left
-	lbl.Parent = card
-
-	local valLabel = Instance.new("TextLabel")
-	valLabel.Size = UDim2.new(0.42, -14, 0, 22)
-	valLabel.Position = UDim2.new(0.58, 0, 0, 6)
-	valLabel.BackgroundTransparency = 1
-	valLabel.Font = Enum.Font.GothamBold
-	valLabel.Text = formatter and formatter(defaultVal) or tostring(defaultVal)
-	valLabel.TextColor3 = Theme.AccentBright
-	valLabel.TextSize = 12
-	valLabel.TextXAlignment = Enum.TextXAlignment.Right
-	valLabel.Parent = card
-
-	local track = Instance.new("Frame")
-	track.Size = UDim2.new(1, -24, 0, 8)
-	track.Position = UDim2.new(0, 12, 0, 38)
-	track.BackgroundColor3 = Color3.fromRGB(22, 12, 36)
-	track.Parent = card
-	addCorner(track, 999)
-
-	local initRatio = math.clamp((defaultVal - minVal) / math.max(1, (maxVal - minVal)), 0, 1)
-
-	local fill = Instance.new("Frame")
-	fill.Size = UDim2.new(initRatio, 0, 1, 0)
-	fill.BackgroundColor3 = Theme.Accent
-	fill.Parent = track
-	addCorner(fill, 999)
-
-	local thumb = Instance.new("Frame")
-	thumb.Size = UDim2.new(0, 16, 0, 16)
-	thumb.Position = UDim2.new(initRatio, -8, 0.5, -8)
-	thumb.BackgroundColor3 = Theme.TextPrimary
-	thumb.Parent = track
-	addCorner(thumb, 999)
-	addStroke(thumb, Theme.AccentBright, 2, 0)
-
-	local sliding = false
-
-	local function applyValue(newVal)
-		local clamped = math.clamp(math.floor(newVal), minVal, maxVal)
-		local ratio = (clamped - minVal) / math.max(1, (maxVal - minVal))
-		fill.Size = UDim2.new(ratio, 0, 1, 0)
-		thumb.Position = UDim2.new(ratio, -8, 0.5, -8)
-		valLabel.Text = formatter and formatter(clamped) or tostring(clamped)
-		if onChange then
-			onChange(clamped)
-		end
-	end
-
-	local function updateFromInput(xPos)
-		local absPos = track.AbsolutePosition.X
-		local absSize = math.max(1, track.AbsoluteSize.X)
-		local ratio = math.clamp((xPos - absPos) / absSize, 0, 1)
-		local val = minVal + (maxVal - minVal) * ratio
-		applyValue(val)
-	end
-
-	track.InputBegan:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			sliding = true
-			updateFromInput(input.Position.X)
-		end
-	end)
-
-	thumb.InputBegan:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			sliding = true
-		end
-	end)
-
-	UserInputService.InputEnded:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			sliding = false
-		end
-	end)
-
-	UserInputService.InputChanged:Connect(function(input)
-		if sliding and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-			updateFromInput(input.Position.X)
-		end
-	end)
-
-	return applyValue
-end
-
--- ============================================================================
--- POPULATE CONTROLS (SPIDER ARM EGG STEALER + 9M PERFORMANCE/CAP)
--- ============================================================================
-createSectionTitle("Spider Arm Egg Controls", 1)
-
-createToggle(
-	"Auto Steal Egg (Spider Arm)",
-	"Automatically grabs & pulls nearby eggs toward you",
-	Config.AutoStealEgg,
-	2,
-	function(val) Config.AutoStealEgg = val end
-)
-
-createToggle(
-	"Spider Arm Reach Boost",
-	"Extends spider arm grabbing range in the map",
-	Config.SpiderArmReachBoost,
-	3,
-	function(val) Config.SpiderArmReachBoost = val end
-)
-
-createToggle(
-	"Spider Arm Speed Boost",
-	"Increases pull & retraction speed of spider arms",
-	Config.SpiderArmSpeedBoost,
-	4,
-	function(val) Config.SpiderArmSpeedBoost = val end
-)
-
-createToggle(
-	"Auto Return to Base",
-	"Returns to player base after securing an egg",
-	Config.AutoReturnBase,
-	5,
-	function(val) Config.AutoReturnBase = val end
-)
-
-createSectionTitle("Adjustable Parameters & 9M Cap", 6)
-
-createSlider(
-	"Spider Arm Reach",
-	10,
-	150,
-	Config.ArmReachValue,
-	7,
-	function(v) return tostring(v) .. " studs" end,
-	function(v) Config.ArmReachValue = v end
-)
-
-createSlider(
-	"Spider Arm Pull Speed",
-	15,
-	200,
-	Config.ArmPullSpeed,
-	8,
-	function(v) return tostring(v) .. " spd" end,
-	function(v) Config.ArmPullSpeed = v end
-)
-
--- Performance / Cap Limit Slider up to 9,000,000 (9 Million)
-local setCapSlider = createSlider(
-	"Max Limit / Cap (Up to 9M)",
-	0,
-	MAX_CAP,
-	Config.TargetCapValue,
-	9,
-	function(v) return formatNumber(v) end,
-	function(v)
-		Config.TargetCapValue = v
-		if v == MAX_CAP then
-			BadgeLabel.Text = "MAX 9M"
-		else
-			BadgeLabel.Text = string.format("%.1fM", v / 1000000)
-		end
-	end
-)
-
--- Exact Numeric Input Box up to 9,000,000
-local CapInputCard = Instance.new("Frame")
-CapInputCard.Name = "ExactCapInputCard"
-CapInputCard.Size = UDim2.new(1, -4, 0, 48)
-CapInputCard.BackgroundColor3 = Theme.Card
-CapInputCard.LayoutOrder = 10
-CapInputCard.Parent = ScrollContent
-addCorner(CapInputCard, 10)
-addStroke(CapInputCard, Theme.Border, 1, 0.45)
-
-local CapInputLabel = Instance.new("TextLabel")
-CapInputLabel.Size = UDim2.new(0.48, 0, 1, 0)
-CapInputLabel.Position = UDim2.new(0, 12, 0, 0)
-CapInputLabel.BackgroundTransparency = 1
-CapInputLabel.Font = Enum.Font.GothamBold
-CapInputLabel.Text = "Set Cap (0 - 9,000,000):"
-CapInputLabel.TextColor3 = Theme.TextPrimary
-CapInputLabel.TextSize = 11
-CapInputLabel.TextXAlignment = Enum.TextXAlignment.Left
-CapInputLabel.Parent = CapInputCard
-
-local CapTextBox = Instance.new("TextBox")
-CapTextBox.Size = UDim2.new(0.46, -12, 0, 30)
-CapTextBox.Position = UDim2.new(0.54, 0, 0.5, -15)
-CapTextBox.BackgroundColor3 = Theme.Panel
-CapTextBox.Font = Enum.Font.GothamBold
-CapTextBox.Text = tostring(MAX_CAP)
-CapTextBox.PlaceholderText = "Max 9000000"
-CapTextBox.TextColor3 = Theme.AccentBright
-CapTextBox.TextSize = 12
-CapTextBox.ClearTextOnFocus = false
-CapTextBox.Parent = CapInputCard
-addCorner(CapTextBox, 6)
-addStroke(CapTextBox, Theme.Accent, 1, 0.35)
-
-CapTextBox.FocusLost:Connect(function()
-	local cleaned = string.gsub(CapTextBox.Text, "[^%d]", "")
-	local num = math.clamp(tonumber(cleaned) or MAX_CAP, 0, MAX_CAP)
-	Config.TargetCapValue = num
-	CapTextBox.Text = tostring(num)
-	setCapSlider(num)
+bindDrag(WatermarkCircle, WatermarkCircle, function()
+    MainFrame.Visible = not MainFrame.Visible
 end)
 
-createSectionTitle("Performance Optimization", 11)
+bindDrag(TopBar, MainFrame, nil)
 
-createToggle(
-	"Performance Mode",
-	"Reduces visual clutter & smooths frame pacing",
-	Config.PerformanceMode,
-	12,
-	function(enabled)
-		Config.PerformanceMode = enabled
-		for _, obj in ipairs(Workspace:GetDescendants()) do
-			if obj:IsA("ParticleEmitter") or obj:IsA("Trail") then
-				obj.Enabled = not enabled
-			end
-		end
-	end
-)
+local Body = Instance.new("ScrollingFrame")
+Body.Size = UDim2.new(1, -20, 1, -50)
+Body.Position = UDim2.new(0, 10, 0, 44)
+Body.BackgroundTransparency = 1
+Body.ScrollBarThickness = 4
+Body.CanvasSize = UDim2.new(0, 0, 0, 360)
+Body.Parent = MainFrame
 
--- ============================================================================
--- WATERMARK DRAG & TOGGLE MAIN WINDOW BEHAVIOR
--- ============================================================================
-makeDraggable(WatermarkButton, WatermarkCircle, function()
-	Config.GuiVisible = not Config.GuiVisible
-	MainFrame.Visible = Config.GuiVisible
-	TweenService:Create(WatermarkCircle, TweenInfo.new(0.15), {
-		Size = Config.GuiVisible and UDim2.new(0, 62, 0, 62) or UDim2.new(0, 56, 0, 56)
-	}):Play()
+local Layout = Instance.new("UIListLayout")
+Layout.Padding = UDim.new(0, 8)
+Layout.SortOrder = Enum.SortOrder.LayoutOrder
+Layout.Parent = Body
+
+local StatusLbl = Instance.new("TextLabel")
+StatusLbl.LayoutOrder = 99
+StatusLbl.Size = UDim2.new(1, 0, 0, 24)
+StatusLbl.BackgroundTransparency = 1
+StatusLbl.Text = "Status: Ready | Max Cap: 9,000,000"
+StatusLbl.TextColor3 = Color3.fromRGB(192, 132, 252)
+StatusLbl.Font = Enum.Font.Gotham
+StatusLbl.TextSize = 11
+StatusLbl.Parent = Body
+
+-- ปุ่มเปิด/ปิดระบบวาร์ปไปเก็บไข่แล้ววาร์ปกลับ
+local ToggleBtn = Instance.new("TextButton")
+ToggleBtn.LayoutOrder = 1
+ToggleBtn.Size = UDim2.new(1, 0, 0, 40)
+ToggleBtn.BackgroundColor3 = Color3.fromRGB(59, 7, 100)
+ToggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+ToggleBtn.Text = "AUTO WARP & RETURN: OFF"
+ToggleBtn.Font = Enum.Font.GothamBold
+ToggleBtn.TextSize = 13
+ToggleBtn.Parent = Body
+
+local ToggleCorner = Instance.new("UICorner")
+ToggleCorner.CornerRadius = UDim.new(0, 10)
+ToggleCorner.Parent = ToggleBtn
+
+ToggleBtn.MouseButton1Click:Connect(function()
+    Config.AutoWarpSteal = not Config.AutoWarpSteal
+    if Config.AutoWarpSteal then
+        ToggleBtn.Text = "AUTO WARP & RETURN: ON"
+        ToggleBtn.BackgroundColor3 = Color3.fromRGB(126, 34, 206)
+    else
+        ToggleBtn.Text = "AUTO WARP & RETURN: OFF"
+        ToggleBtn.BackgroundColor3 = Color3.fromRGB(59, 7, 100)
+    end
 end)
 
--- ============================================================================
--- SPIDER ARM EGG STEALER RUNTIME LOOP
--- ============================================================================
-local function findNearestEgg(originPos, maxDist)
-	local closestEgg = nil
-	local shortest = maxDist
+-- แถวปุ่มบันทึกจุดเซฟและวาร์ปกลับจุดเซฟ
+local SpotRow = Instance.new("Frame")
+SpotRow.LayoutOrder = 2
+SpotRow.Size = UDim2.new(1, 0, 0, 36)
+SpotRow.BackgroundTransparency = 1
+SpotRow.Parent = Body
 
-	for _, desc in ipairs(Workspace:GetDescendants()) do
-		if desc:IsA("BasePart") and string.find(string.lower(desc.Name), "egg") then
-			local dist = (desc.Position - originPos).Magnitude
-			if dist <= shortest then
-				shortest = dist
-				closestEgg = desc
-			end
-		end
-	end
+local SaveSpotBtn = Instance.new("TextButton")
+SaveSpotBtn.Size = UDim2.new(0.485, 0, 1, 0)
+SaveSpotBtn.Position = UDim2.new(0, 0, 0, 0)
+SaveSpotBtn.BackgroundColor3 = Color3.fromRGB(46, 16, 101)
+SaveSpotBtn.TextColor3 = Color3.fromRGB(240, 220, 255)
+SaveSpotBtn.Text = "Save Spot"
+SaveSpotBtn.Font = Enum.Font.GothamBold
+SaveSpotBtn.TextSize = 12
+SaveSpotBtn.Parent = SpotRow
 
-	return closestEgg
+local SaveCorner = Instance.new("UICorner")
+SaveCorner.CornerRadius = UDim.new(0, 9)
+SaveCorner.Parent = SaveSpotBtn
+
+local TpSpotBtn = Instance.new("TextButton")
+TpSpotBtn.Size = UDim2.new(0.485, 0, 1, 0)
+TpSpotBtn.Position = UDim2.new(0.515, 0, 0, 0)
+TpSpotBtn.BackgroundColor3 = Color3.fromRGB(76, 29, 149)
+TpSpotBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+TpSpotBtn.Text = "Warp to Spot"
+TpSpotBtn.Font = Enum.Font.GothamBold
+TpSpotBtn.TextSize = 12
+TpSpotBtn.Parent = SpotRow
+
+local TpCorner = Instance.new("UICorner")
+TpCorner.CornerRadius = UDim.new(0, 9)
+TpCorner.Parent = TpSpotBtn
+
+SaveSpotBtn.MouseButton1Click:Connect(function()
+    local char = LocalPlayer.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if root then
+        Config.SavedCFrame = root.CFrame
+        StatusLbl.Text = "Saved Current Spot!"
+    end
+end)
+
+TpSpotBtn.MouseButton1Click:Connect(function()
+    local char = LocalPlayer.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if root and Config.SavedCFrame then
+        root.AssemblyLinearVelocity = Vector3.zero
+        root.CFrame = Config.SavedCFrame
+        StatusLbl.Text = "Warped to Saved Spot!"
+    else
+        StatusLbl.Text = "No Saved Spot Yet!"
+    end
+end)
+
+-- ฟังก์ชันสร้างช่องกรอกค่าตัวเลข (สูงสุด 9,000,000)
+local function addNumRow(order, labelText, defaultVal, callback)
+    local row = Instance.new("Frame")
+    row.LayoutOrder = order
+    row.Size = UDim2.new(1, 0, 0, 44)
+    row.BackgroundColor3 = Color3.fromRGB(28, 14, 48)
+    row.Parent = Body
+
+    local rowCorner = Instance.new("UICorner")
+    rowCorner.CornerRadius = UDim.new(0, 10)
+    rowCorner.Parent = row
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(0.56, -6, 1, 0)
+    lbl.Position = UDim2.new(0, 10, 0, 0)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = labelText
+    lbl.TextColor3 = Color3.fromRGB(216, 180, 254)
+    lbl.Font = Enum.Font.GothamSemibold
+    lbl.TextSize = 11
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Parent = row
+
+    local box = Instance.new("TextBox")
+    box.Size = UDim2.new(0.42, -6, 0, 28)
+    box.Position = UDim2.new(0.57, 0, 0.5, -14)
+    box.BackgroundColor3 = Color3.fromRGB(14, 6, 25)
+    box.TextColor3 = Color3.fromRGB(255, 255, 255)
+    box.Text = tostring(defaultVal)
+    box.Font = Enum.Font.GothamBold
+    box.TextSize = 11
+    box.ClearTextOnFocus = false
+    box.Parent = row
+
+    local boxCorner = Instance.new("UICorner")
+    boxCorner.CornerRadius = UDim.new(0, 8)
+    boxCorner.Parent = box
+
+    box.FocusLost:Connect(function()
+        local digits = string.gsub(box.Text, "[^%d]", "")
+        local n = tonumber(digits) or 1
+        n = math.clamp(n, 1, MAX_CAP)
+        box.Text = tostring(n)
+        callback(n)
+    end)
 end
 
-RunService.Heartbeat:Connect(function(dt)
-	local char = LocalPlayer.Character
-	local root = char and char:FindFirstChild("HumanoidRootPart")
-	if not root then
-		return
-	end
+addNumRow(3, "Search Range (Max 9M)", Config.SearchRange, function(v)
+    Config.SearchRange = v
+end)
 
-	if Config.AutoStealEgg then
-		local reach = Config.SpiderArmReachBoost and (Config.ArmReachValue * 1.5) or Config.ArmReachValue
-		local speed = Config.SpiderArmSpeedBoost and (Config.ArmPullSpeed * 1.5) or Config.ArmPullSpeed
-		local targetEgg = findNearestEgg(root.Position, reach)
+addNumRow(4, "Perf Cap / Speed (Max 9M)", Config.PerfCap, function(v)
+    Config.PerfCap = v
+end)
 
-		if targetEgg and not targetEgg.Anchored then
-			local direction = (root.Position - targetEgg.Position)
-			if direction.Magnitude > 2.5 then
-				targetEgg.AssemblyLinearVelocity = direction.Unit * speed
-			end
-		end
-	end
+addNumRow(5, "Return Delay ms (Max 9M)", Config.ReturnDelayMs, function(v)
+    Config.ReturnDelayMs = v
+end)
+
+-- ช่องกรอกคำค้นหาชื่อไข่
+local KeyRow = Instance.new("Frame")
+KeyRow.LayoutOrder = 6
+KeyRow.Size = UDim2.new(1, 0, 0, 44)
+KeyRow.BackgroundColor3 = Color3.fromRGB(28, 14, 48)
+KeyRow.Parent = Body
+
+local KeyCorner = Instance.new("UICorner")
+KeyCorner.CornerRadius = UDim.new(0, 10)
+KeyCorner.Parent = KeyRow
+
+local KeyLbl = Instance.new("TextLabel")
+KeyLbl.Size = UDim2.new(0.42, -6, 1, 0)
+KeyLbl.Position = UDim2.new(0, 10, 0, 0)
+KeyLbl.BackgroundTransparency = 1
+KeyLbl.Text = "Egg Names (,)"
+KeyLbl.TextColor3 = Color3.fromRGB(216, 180, 254)
+KeyLbl.Font = Enum.Font.GothamSemibold
+KeyLbl.TextSize = 11
+KeyLbl.TextXAlignment = Enum.TextXAlignment.Left
+KeyLbl.Parent = KeyRow
+
+local KeyBox = Instance.new("TextBox")
+KeyBox.Size = UDim2.new(0.56, -6, 0, 28)
+KeyBox.Position = UDim2.new(0.43, 0, 0.5, -14)
+KeyBox.BackgroundColor3 = Color3.fromRGB(14, 6, 25)
+KeyBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+KeyBox.Text = Config.KeywordsRaw
+KeyBox.Font = Enum.Font.GothamBold
+KeyBox.TextSize = 11
+KeyBox.ClearTextOnFocus = false
+KeyBox.Parent = KeyRow
+
+local KeyBoxCorner = Instance.new("UICorner")
+KeyBoxCorner.CornerRadius = UDim.new(0, 8)
+KeyBoxCorner.Parent = KeyBox
+
+-- แคชรายชื่อวัตถุไข่เพื่อลดอาการค้างบนมือถือ
+local CachedEggs = {}
+local CachedSet = {}
+
+local function matchesEggName(nameStr)
+    local lowerName = string.lower(nameStr)
+    for _, kw in ipairs(Config.EggKeywords) do
+        if string.find(lowerName, kw, 1, true) then
+            return true
+        end
+    end
+    return false
+end
+
+local function addEggCache(obj)
+    if (obj:IsA("BasePart") or obj:IsA("Model")) and not CachedSet[obj] and matchesEggName(obj.Name) then
+        CachedSet[obj] = true
+        table.insert(CachedEggs, obj)
+    end
+end
+
+local function removeEggCache(obj)
+    if CachedSet[obj] then
+        CachedSet[obj] = nil
+        for i = #CachedEggs, 1, -1 do
+            if CachedEggs[i] == obj then
+                table.remove(CachedEggs, i)
+                break
+            end
+        end
+    end
+end
+
+local function rescanWorkspaceAsync()
+    table.clear(CachedEggs)
+    table.clear(CachedSet)
+    task.spawn(function()
+        local all = workspace:GetDescendants()
+        for i = 1, #all do
+            addEggCache(all[i])
+            if i % 500 == 0 then
+                RunService.Heartbeat:Wait()
+            end
+        end
+    end)
+end
+
+KeyBox.FocusLost:Connect(function()
+    Config.KeywordsRaw = KeyBox.Text
+    rebuildKeywords(Config.KeywordsRaw)
+    rescanWorkspaceAsync()
+    StatusLbl.Text = "Updated Egg Keywords!"
+end)
+
+rescanWorkspaceAsync()
+
+workspace.DescendantAdded:Connect(function(obj)
+    addEggCache(obj)
+end)
+
+workspace.DescendantRemoving:Connect(function(obj)
+    removeEggCache(obj)
+end)
+
+local function getEggCFrame(obj)
+    if not obj or not obj.Parent then return nil end
+    if obj:IsA("BasePart") then
+        return obj.CFrame
+    elseif obj:IsA("Model") then
+        if obj.PrimaryPart then
+            return obj.PrimaryPart.CFrame
+        end
+        local p = obj:FindFirstChildWhichIsA("BasePart", true)
+        if p then
+            return p.CFrame
+        end
+    end
+    return nil
+end
+
+local function collectEggNow(eggObj, rootPart)
+    for _, desc in ipairs(eggObj:GetDescendants()) do
+        if desc:IsA("ProximityPrompt") and fireproximityprompt then
+            pcall(fireproximityprompt, desc)
+        elseif desc:IsA("ClickDetector") and fireclickdetector then
+            pcall(fireclickdetector, desc)
+        elseif desc:IsA("TouchTransmitter") and desc.Parent and desc.Parent:IsA("BasePart") and firetouchinterest then
+            pcall(function()
+                firetouchinterest(rootPart, desc.Parent, 0)
+                firetouchinterest(rootPart, desc.Parent, 1)
+            end)
+        end
+    end
+end
+
+local function findNearestEgg(rootPart)
+    local bestObj, bestCF = nil, nil
+    local bestDist = Config.SearchRange
+    local origin = rootPart.Position
+
+    for i = #CachedEggs, 1, -1 do
+        local obj = CachedEggs[i]
+        if not obj or not obj.Parent then
+            table.remove(CachedEggs, i)
+        else
+            local cf = getEggCFrame(obj)
+            if cf then
+                local d = (cf.Position - origin).Magnitude
+                if d <= bestDist then
+                    bestDist = d
+                    bestObj = obj
+                    bestCF = cf
+                end
+            end
+        end
+    end
+
+    return bestObj, bestCF
+end
+
+-- ลูปหลัก: วาร์ปไปหาไข่ -> เก็บ -> วาร์ปกลับจุดเดิม
+local isBusy = false
+local lastRun = 0
+
+RunService.Heartbeat:Connect(function()
+    if not Config.AutoWarpSteal or isBusy then return end
+
+    local perfFactor = math.clamp(Config.PerfCap / 1000, 0.1, 9000)
+    local interval = math.clamp(0.08 / perfFactor, 0.015, 0.4)
+    local now = os.clock()
+    if (now - lastRun) < interval then return end
+
+    local char = LocalPlayer.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if not root then return end
+
+    local eggObj, eggCF = findNearestEgg(root)
+    if eggObj and eggCF then
+        isBusy = true
+        lastRun = now
+
+        task.spawn(function()
+            local returnCF = Config.SavedCFrame or root.CFrame
+            StatusLbl.Text = "Warp -> " .. eggObj.Name
+
+            root.AssemblyLinearVelocity = Vector3.zero
+            root.CFrame = eggCF * CFrame.new(0, 2.2, 0)
+
+            collectEggNow(eggObj, root)
+
+            local waitSec = math.clamp(Config.ReturnDelayMs / 1000, 0.005, 1.5)
+            task.wait(waitSec)
+
+            if root and root.Parent then
+                root.AssemblyLinearVelocity = Vector3.zero
+                root.CFrame = returnCF
+            end
+
+            StatusLbl.Text = string.format("Returned | Cap: %d", Config.PerfCap)
+            isBusy = false
+        end)
+    else
+        StatusLbl.Text = "No Egg Nearby | Cap: " .. tostring(Config.PerfCap)
+    end
 end)
