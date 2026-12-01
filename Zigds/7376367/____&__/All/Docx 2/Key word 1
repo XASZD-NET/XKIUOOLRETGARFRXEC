@@ -1,0 +1,235 @@
+-- ==========================================
+-- ระบบสคริปต์คีย์เวิร์ด 1-3 + Text Code + โหลด 40.430 วิ + รหัสผ่าน 1 ใน 7 (แยกตรวจ)
+-- ==========================================
+
+local Config = {
+-- คีย์เวิร์ดของแต่ละขั้น
+Keywords = {
+Step1 = "KW1_LOAD_STRING",
+Step2 = "KW2_NOT_ROBOT",
+Step3 = "KW3_CHECK_USER",
+},
+
+-- เวลารอโหลดหลังกรอก Text Code (40 วินาที + 430 มิลลิวินาที = 40.43 วินาที)  
+LoadDurationSeconds = 40.430,  
+
+-- คำนำหน้าที่บังคับต้องตรงกันของรหัสผ่าน  
+PasswordPrefix = "XZIMEMED_",  
+
+-- ชุดรหัสผ่าน 1 ใน 7 (ไม่เหมือนกัน และยาวประมาณ 12 ตัวอักษร: "XZIMEMED_" 9 ตัว + ส่วนท้าย 3 ตัว = 12 ตัว)  
+ValidPasswords = {  
+    "XZIMEMED_A1B",  
+    "XZIMEMED_K9X",  
+    "XZIMEMED_M4P",  
+    "XZIMEMED_Q7R",  
+    "XZIMEMED_T2V",  
+    "XZIMEMED_W8Y",  
+    "XZIMEMED_Z5N",  
+},  
+
+-- สตริงสคริปต์หรือลิงก์ปลายทางที่ต้องการรันเมื่อผ่านทั้งหมด  
+TargetScriptCode = "print('รันสคริปต์ปลายทางสำเร็จเรียบร้อย!')",  
+TargetScriptUrl  = "https://example.com/final-script.lua",
+
+}
+
+local State = {
+ScriptLoaded = false,
+NotRobot = false,
+UserChecked = false,
+CurrentTextCode = nil,
+TextCodeVerified = false,
+LoadingCompleted = false,
+PasswordVerified = false,
+}
+
+-- สุ่ม Text Code ใหม่ทุกครั้งเมื่อเริ่มใหม่หรือรีเซ็ต
+local function GenerateRandomTextCode()
+local chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+local code = ""
+for i = 1, 8 do
+local idx = math.random(1, #chars)
+code = code .. chars:sub(idx, idx)
+end
+return "TXT-" .. code
+end
+
+-- ฟังก์ชันรันสคริปต์ปลายทางเมื่อผ่านทุกขั้นตอน
+local function RunFinalScript()
+print("==================================================")
+print("ผ่านทุกขั้นตอนแล้ว! กำลังรันสคริปต์...")
+print("URL: " .. Config.TargetScriptUrl)
+print("Code: " .. Config.TargetScriptCode)
+print("==================================================")
+
+-- ตัวอย่างการรันสตริงใน Lua (หากแพลตฟอร์มรองรับ loadstring / load)  
+local fn = (loadstring or load)(Config.TargetScriptCode)  
+if fn then  
+    pcall(fn)  
+end
+
+end
+
+-- ขั้นตอนที่ 1: โหลดสตริงสคริปต์ -> ไปต่อขั้นตอนที่ 2
+local function RunKeyword1(keyword)
+if keyword ~= Config.Keywords.Step1 then
+print("[ขั้นที่ 1 ผิดพลาด] Keyword ที่ 1 ไม่ถูกต้อง")
+return false
+end
+
+State.ScriptLoaded = true  
+print("[ขั้นที่ 1 สำเร็จ] โหลดสตริงสคริปต์เรียบร้อย -> กำลังเข้าสู่ขั้นตอนที่ 2 (ยืนยันว่าไม่ใช่หุ่นยนต์)")  
+return true
+
+end
+
+-- ขั้นตอนที่ 2: ยืนยันว่าไม่ใช่หุ่นยนต์ -> ไปต่อขั้นตอนที่ 3
+local function RunKeyword2(keyword, isConfirmedNotRobot)
+if not State.ScriptLoaded then
+print("[ขั้นที่ 2 แจ้งเตือน] ต้องผ่าน Keyword ที่ 1 ก่อน")
+return false
+end
+
+if keyword == Config.Keywords.Step2 and isConfirmedNotRobot == true then  
+    State.NotRobot = true  
+    print("[ขั้นที่ 2 สำเร็จ] ยืนยันแล้วว่าไม่ใช่หุ่นยนต์ -> กำลังเข้าสู่ขั้นตอนที่ 3 (เช็คชื่อบุคคล)")  
+    return true  
+end  
+
+print("[ขั้นที่ 2 ผิดพลาด] กรุณากรอกคีย์เวิร์ดและยืนยันว่าไม่ใช่หุ่นยนต์")  
+return false
+
+end
+
+-- ขั้นตอนที่ 3: เช็คชื่อบุคคล -> เมื่อผ่านจะสร้าง Text Code ใหม่ให้กรอกลงกล่อง
+local function RunKeyword3_CheckPerson(keyword, personName)
+if not State.NotRobot then
+print("[ขั้นที่ 3 แจ้งเตือน] ต้องยืนยันว่าไม่ใช่หุ่นยนต์ในขั้นที่ 2 ก่อน")
+return nil
+end
+
+if keyword ~= Config.Keywords.Step3 then  
+    print("[ขั้นที่ 3 ผิดพลาด] Keyword ที่ 3 ไม่ถูกต้อง")  
+    return nil  
+end  
+
+if not personName or personName == "" then  
+    print("[ขั้นที่ 3 ผิดพลาด] ไม่พบชื่อบุคคลสำหรับตรวจสอบ")  
+    return nil  
+end  
+
+State.UserChecked = true  
+State.TextCodeVerified = false  
+State.CurrentTextCode = GenerateRandomTextCode()  
+
+print("[ขั้นที่ 3 สำเร็จ] เช็คชื่อบุคคล '" .. personName .. "' ผ่านแล้ว")  
+print("[ข้อความ / TEXT CODE สำหรับกรอกลงกล่อง]: " .. State.CurrentTextCode)  
+return State.CurrentTextCode
+
+end
+
+-- ตรวจ Text Code ที่กรอกลงกล่อง แล้วเริ่มโหลด 40.430 วินาที (0% -> 100%)
+-- waitFn (ทางเลือก): ส่งฟังก์ชันรอเวลาของแพลตฟอร์มเข้ามาได้ เช่น task.wait หรือ socket.sleep
+local function SubmitTextCodeAndLoad(enteredCode, waitFn)
+if not State.UserChecked or not State.CurrentTextCode then
+print("[TEXT CODE แจ้งเตือน] ต้องผ่านการเช็คชื่อในขั้นที่ 3 ก่อน")
+return false
+end
+
+if enteredCode ~= State.CurrentTextCode then  
+    print("[TEXT CODE ผิดพลาด] โค้ดไม่ตรงกับข้อความที่สร้างไว้ (โค้ดปัจจุบัน: " .. State.CurrentTextCode .. ")")  
+    return false  
+end  
+
+State.TextCodeVerified = true  
+State.LoadingCompleted = false  
+
+print("[TEXT CODE ถูกต้อง] เริ่มโหลด " .. Config.LoadDurationSeconds .. " วินาที (40 วินาที 430 มิลลิวินาที)...")  
+
+-- แบ่งอัปเดตความคืบหน้าเป็นช่วงๆ จนครบ 40.430 วินาที  
+local steps = 10  
+local interval = Config.LoadDurationSeconds / steps  
+for i = 1, steps do  
+    if waitFn then  
+        waitFn(interval)  
+    end  
+    local percent = math.floor((i / steps) * 100)  
+    print(string.format("[กำลังโหลด...] %d%%", percent))  
+end  
+
+State.LoadingCompleted = true  
+print("[โหลดเสร็จ 100%] พร้อมสำหรับกรอกรหัสผ่าน (1 ใน 7)")  
+return true
+
+end
+
+-- แยกตรวจรหัสผ่านทีละส่วน: ส่วนหน้า (Prefix) และส่วนท้าย (Suffix) แยกกัน ไม่กองรวม
+local function VerifySinglePasswordSplit(prefixInput, suffixInput)
+-- 1. ตรวจคำด้านหน้าให้ตรงกับ XZIMEMED_
+if prefixInput ~= Config.PasswordPrefix then
+return false, "คำด้านหน้าไม่ตรงกับ " .. Config.PasswordPrefix
+end
+
+-- 2. รวมส่วนหน้า + ส่วนท้าย เพื่อเช็คกับรหัสผ่าน 1 ใน 7 และความยาวประมาณ 12 ตัว  
+local combinedPassword = prefixInput .. suffixInput  
+
+for _, validPw in ipairs(Config.ValidPasswords) do  
+    local expectedSuffix = validPw:sub(#Config.PasswordPrefix + 1)  
+    if suffixInput == expectedSuffix and combinedPassword == validPw then  
+        return true, "รหัสผ่านถูกต้อง (" .. validPw .. ", ความยาว " .. #combinedPassword .. " ตัวอักษร)"  
+    end  
+end  
+
+return false, "คำด้านหลังไม่ตรงกับชุดรหัสผ่าน 1 ใน 7"
+
+end
+
+-- ขั้นตอนสุดท้าย: กรอกรหัสผ่าน 1 ใน 7 (แยกช่อง prefix และ suffix) เมื่อถูก 1 ชุดจะรันสคริปต์ทันที
+local function SubmitPasswordOneOfSeven(prefixInput, suffixInput)
+if not State.LoadingCompleted then
+print("[รหัสผ่าน แจ้งเตือน] ต้องรอให้โหลดครบ 100% ก่อน")
+return false
+end
+
+local ok, reason = VerifySinglePasswordSplit(prefixInput, suffixInput)  
+if ok then  
+    State.PasswordVerified = true  
+    print("[รหัสผ่าน สำเร็จ] " .. reason)  
+    RunFinalScript()  
+    return true  
+else  
+    State.PasswordVerified = false  
+    print("[รหัสผ่าน ผิดพลาด] " .. reason)  
+    return false  
+end
+
+end
+
+-- ==========================================
+-- ตัวอย่างการทดสอบลำดับการทำงาน
+-- ==========================================
+math.randomseed(os.time())
+
+if RunKeyword1("KW1_LOAD_STRING") then
+if RunKeyword2("KW2_NOT_ROBOT", true) then
+local generatedCode = RunKeyword3_CheckPerson("KW3_CHECK_USER", "สมชาย ใจดี")
+if generatedCode then
+-- ส่ง generatedCode เข้ากล่อง และสั่งโหลด 40.430 วิ (ในตัวอย่างนี้ใช้ตัวหน่วงเวลาแบบเบาๆ เพื่อให้รันทดสอบได้เร็ว)
+local okLoad = SubmitTextCodeAndLoad(generatedCode, function(sec)
+-- หากนำไปใช้จริงในระบบที่รองรับ sleep ให้เรียกฟังก์ชัน sleep(sec) ตรงนี้
+local t0 = os.clock()
+while os.clock() - t0 < math.min(sec, 0.05) do end
+end)
+
+if okLoad then  
+            -- แยกกรอกส่วนหน้า "XZIMEMED_" และส่วนท้าย "K9X" (1 ใน 7 ชุด)  
+            SubmitPasswordOneOfSeven("XZIMEMED_", "K9X")  
+        end  
+    end  
+end
+
+end
+
+อันนี้คนละอย่างกัน
+อันนี้เกิดรับไหม
+อันนี้จะเกิดบัคขึ้นไหมแล้วก็ต้องกรอกรหัสผ่านกี่ตัวถึงจะยอมรับถ้า 1 ใน 7 ก็ดี
