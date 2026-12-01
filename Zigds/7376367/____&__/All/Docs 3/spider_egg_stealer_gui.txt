@@ -597,4 +597,294 @@ local function getHierarchyBlob(obj)
     while cur and cur ~= workspace and hops < 5 do
         table.insert(parts, cur.Name)
         cur = cur.Parent
-        hops 
+        hops += 1
+    end
+    for _, desc in ipairs(obj:GetDescendants()) do
+        if desc:IsA("StringValue") or desc:IsA("TextLabel") then
+            table.insert(parts, tostring(desc.Value or desc.Text))
+        elseif desc:IsA("ProximityPrompt") then
+            table.insert(parts, tostring(desc.ActionText) .. " " .. tostring(desc.ObjectText))
+        end
+    end
+    return string.lower(table.concat(parts, " "))
+end
+
+local function hasTagMatch(blob)
+    for _, kw in ipairs(Config.EggKeywords) do
+        if string.find(blob, kw, 1, true) then
+            return true
+        end
+    end
+    return false
+end
+
+local function hasRarityMatch(blob)
+    if Config.SelectedRarity == "All" then
+        return true
+    end
+    local aliases = rarityAliasMap[Config.SelectedRarity]
+    if not aliases then return true end
+    for _, a in ipairs(aliases) do
+        if string.find(blob, a, 1, true) then
+            return true
+        end
+    end
+    return false
+end
+
+local function cacheAdd(obj)
+    if (obj:IsA("BasePart") or obj:IsA("Model")) and not CachedSet[obj] then
+        if hasTagMatch(getHierarchyBlob(obj)) then
+            CachedSet[obj] = true
+            table.insert(CachedEggs, obj)
+        end
+    end
+end
+
+local function cacheRemove(obj)
+    if CachedSet[obj] then
+        CachedSet[obj] = nil
+        for i = #CachedEggs, 1, -1 do
+            if CachedEggs[i] == obj then
+                table.remove(CachedEggs, i)
+                break
+            end
+        end
+    end
+end
+
+local function refreshCacheAsync()
+    table.clear(CachedEggs)
+    table.clear(CachedSet)
+    task.spawn(function()
+        local descList = workspace:GetDescendants()
+        for i = 1, #descList do
+            cacheAdd(descList[i])
+            if i % 500 == 0 then
+                RunService.Heartbeat:Wait()
+            end
+        end
+    end)
+end
+
+tbox.FocusLost:Connect(function()
+    Config.KeywordsRaw = tbox.Text
+    parseKeywords(Config.KeywordsRaw)
+    refreshCacheAsync()
+    StatusText.Text = "Updated Tags & Cache!"
+end)
+
+refreshCacheAsync()
+workspace.DescendantAdded:Connect(cacheAdd)
+workspace.DescendantRemoving:Connect(cacheRemove)
+
+local function getObjCFrame(obj)
+    if not obj or not obj.Parent then return nil end
+    if obj:IsA("BasePart") then
+        return obj.CFrame
+    elseif obj:IsA("Model") then
+        if obj.PrimaryPart then
+            return obj.PrimaryPart.CFrame
+        end
+        local p = obj:FindFirstChildWhichIsA("BasePart", true)
+        if p then
+            return p.CFrame
+        end
+    end
+    return nil
+end
+
+-- กันไข่หลุดมือ/หลุดจากตัวขณะกำลังวาร์ปกลับ Safe Zone
+local function holdEggNearPlayer(eggObj, rootPart)
+    if not eggObj or not eggObj.Parent or not rootPart then return end
+    pcall(function()
+        local holdCF = rootPart.CFrame * CFrame.new(0, 1.5, -2.0)
+        if eggObj:IsA("BasePart") then
+            if not eggObj.Anchored then
+                eggObj.AssemblyLinearVelocity = Vector3.zero
+                eggObj.AssemblyAngularVelocity = Vector3.zero
+                eggObj.CFrame = holdCF
+            end
+        elseif eggObj:IsA("Model") then
+            for _, part in ipairs(eggObj:GetDescendants()) do
+                if part:IsA("BasePart") and not part.Anchored then
+                    part.AssemblyLinearVelocity = Vector3.zero
+                    part.AssemblyAngularVelocity = Vector3.zero
+                    part.CFrame = holdCF
+                end
+            end
+        end
+    end)
+end
+
+local function performPickEgg(eggObj, rootPart)
+    for _, desc in ipairs(eggObj:GetDescendants()) do
+        if desc:IsA("ProximityPrompt") and fireproximityprompt then
+            pcall(fireproximityprompt, desc)
+        elseif desc:IsA("ClickDetector") and fireclickdetector then
+            pcall(fireclickdetector, desc)
+        elseif desc:IsA("TouchTransmitter") and desc.Parent and desc.Parent:IsA("BasePart") and firetouchinterest then
+            pcall(function()
+                firetouchinterest(rootPart, desc.Parent, 0)
+                firetouchinterest(rootPart, desc.Parent, 1)
+            end)
+        end
+    end
+end
+
+local function findNearestEgg(rootPart)
+    local bestObj, bestCF = nil, nil
+    local bestDist = Config.SearchRange
+    local origin = rootPart.Position
+
+    for i = #CachedEggs, 1, -1 do
+        local obj = CachedEggs[i]
+        if not obj or not obj.Parent then
+            table.remove(CachedEggs, i)
+        else
+            if hasRarityMatch(getHierarchyBlob(obj)) then
+                local cf = getObjCFrame(obj)
+                if cf then
+                    local dist = (cf.Position - origin).Magnitude
+                    if dist <= bestDist then
+                        bestDist = dist
+                        bestObj = obj
+                        bestCF = cf
+                    end
+                end
+            end
+        end
+    end
+
+    return bestObj, bestCF
+end
+
+local function warpToSafeZone(rootPart, eggObj)
+    local safeCF = Config.SafeZoneCFrame
+    if not safeCF or not rootPart or not rootPart.Parent then return end
+
+    local warpSec = math.clamp(Config.WarpSpeed, 0.1, 1.0)
+    local elapsed = 0
+    local startCF = rootPart.CFrame
+
+    while elapsed < warpSec and rootPart and rootPart.Parent do
+        local dt = RunService.Heartbeat:Wait()
+        elapsed += dt
+        local alpha = math.clamp(elapsed / warpSec, 0, 1)
+        rootPart.AssemblyLinearVelocity = Vector3.zero
+        rootPart.AssemblyAngularVelocity = Vector3.zero
+        rootPart.CFrame = startCF:Lerp(safeCF, alpha)
+        holdEggNearPlayer(eggObj, rootPart)
+    end
+
+    if rootPart and rootPart.Parent then
+        rootPart.AssemblyLinearVelocity = Vector3.zero
+        rootPart.AssemblyAngularVelocity = Vector3.zero
+        rootPart.CFrame = safeCF
+        holdEggNearPlayer(eggObj, rootPart)
+    end
+end
+
+AutoBtn.MouseButton1Click:Connect(function()
+    Config.AutoSteal = not Config.AutoSteal
+    local char = LocalPlayer.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if Config.AutoSteal then
+        if root and not Config.SafeZoneCFrame then
+            Config.SafeZoneCFrame = root.CFrame
+        end
+        AutoBtn.Text = "AUTO STEAL EGGS: ON"
+        AutoBtn.BackgroundColor3 = Color3.fromRGB(126, 34, 206)
+        StatusText.Text = "Running (" .. Config.Mode .. ") | Safe Zone Ready"
+    else
+        AutoBtn.Text = "AUTO STEAL EGGS: OFF"
+        AutoBtn.BackgroundColor3 = Color3.fromRGB(59, 7, 100)
+        StatusText.Text = "Stopped | Ready"
+    end
+end)
+
+local busyCycle = false
+local lastCycle = 0
+
+RunService.Heartbeat:Connect(function()
+    if not Config.AutoSteal or busyCycle then return end
+
+    local char = LocalPlayer.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if not root then return end
+
+    local pickSec = math.clamp(Config.PickSpeed, 0.1, 1.0)
+    local moveSec = math.clamp(Config.MoveSpeed, 0.1, 1.0)
+    local warpSec = math.clamp(Config.WarpSpeed, 0.1, 1.0)
+
+    local perfMult = math.clamp(Config.PerfCap / 1000, 0.1, 9000)
+    local tickGap = math.clamp(0.10 / perfMult, 0.02, 0.4)
+    local now = os.clock()
+    if (now - lastCycle) < tickGap then return end
+
+    if Config.Mode == "ManualPick" then
+        local nearEgg, nearCF = findNearestEgg(root)
+        if nearEgg and nearCF then
+            local dist = (nearCF.Position - root.Position).Magnitude
+            if dist <= 10 then
+                busyCycle = true
+                lastCycle = now
+                task.spawn(function()
+                    StatusText.Text = "Picking Egg (" .. string.format("%.1fs", pickSec) .. ")..."
+                    task.wait(pickSec)
+                    holdEggNearPlayer(nearEgg, root)
+                    showPickedAlert("หยิบไข่เสร็จแล้ว! วาร์ปกลับ Safe Zone (" .. string.format("%.1fs", warpSec) .. ")")
+                    warpToSafeZone(root, nearEgg)
+                    StatusText.Text = "Returned Safe Zone! | Rarity: " .. Config.SelectedRarity
+                    busyCycle = false
+                end)
+            end
+        end
+    else
+        local targetEgg, targetCF = findNearestEgg(root)
+        if targetEgg and targetCF then
+            busyCycle = true
+            lastCycle = now
+            task.spawn(function()
+                if not Config.SafeZoneCFrame then
+                    Config.SafeZoneCFrame = root.CFrame
+                end
+
+                -- 1. เคลื่อนที่/วาร์ปไปหาไข่ตาม MoveSpeed (0.1s - 1.0s)
+                StatusText.Text = "Moving to " .. targetEgg.Name .. " (" .. string.format("%.1fs", moveSec) .. ")"
+                local elapsedMove = 0
+                local fromCF = root.CFrame
+                local goalCF = targetCF * CFrame.new(0, 2.2, 0)
+
+                while elapsedMove < moveSec and root and root.Parent do
+                    local dt = RunService.Heartbeat:Wait()
+                    elapsedMove += dt
+                    local a = math.clamp(elapsedMove / moveSec, 0, 1)
+                    root.AssemblyLinearVelocity = Vector3.zero
+                    root.CFrame = fromCF:Lerp(goalCF, a)
+                end
+
+                -- 2. หยิบไข่ตาม PickSpeed (0.1s - 1.0s)
+                StatusText.Text = "Picking Egg (" .. string.format("%.1fs", pickSec) .. ")..."
+                local pickElapsed = 0
+                while pickElapsed < pickSec and root and root.Parent do
+                    performPickEgg(targetEgg, root)
+                    holdEggNearPlayer(targetEgg, root)
+                    pickElapsed += RunService.Heartbeat:Wait()
+                end
+                performPickEgg(targetEgg, root)
+                holdEggNearPlayer(targetEgg, root)
+
+                -- 3. แจ้งเตือนเมื่อหยิบเสร็จ แล้ววาร์ปกลับ Safe Zone ตาม WarpSpeed (0.1s - 1.0s)
+                showPickedAlert("หยิบไข่เสร็จแล้ว! วาร์ปกลับ Safe Zone (" .. string.format("%.1fs", warpSec) .. ")")
+                StatusText.Text = "PICKED! Warping Safe Zone (" .. string.format("%.1fs", warpSec) .. ")"
+                warpToSafeZone(root, targetEgg)
+
+                StatusText.Text = "Safe Zone Returned | Rarity: " .. Config.SelectedRarity
+                busyCycle = false
+            end)
+        else
+            StatusText.Text = "No Egg [" .. Config.SelectedRarity .. "] in range"
+        end
+    end
+end)
